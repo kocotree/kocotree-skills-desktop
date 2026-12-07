@@ -94,7 +94,7 @@
 }
 .dp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: 20px;
 }
 .dp-card {
@@ -105,6 +105,35 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.dp-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dp-card-heading .dp-pill {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dp-card-status {
+  color: #7d8781;
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dp-card-status.amber {
+  color: #b86e18;
+}
+.dp-card .dp-card-description {
+  font-size: 14px;
+  line-height: 1.6;
+  min-height: 2.4em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .dp-pill {
   font-size: 12px;
@@ -119,25 +148,41 @@
   background: #fff6e8;
 }
 .dp-page .dp-title {
-  font-size: 18px;
+  font-size: 20px;
+  line-height: 1.4;
   font-weight: 650;
   text-align: left;
   border: 0;
   padding: 0;
   color: #1f2623;
   background: transparent;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
-.dp-tags {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+.dp-page .dp-title:hover {
+  background: transparent;
+  color: #16883f;
 }
-.dp-tags span {
-  font-size: 12px;
-  background: #f8faf8;
-  border: 1px solid #e6ebe6;
-  padding: 4px 7px;
-  border-radius: 5px;
+.dp-page .dp-card button:focus-visible {
+  outline: 2px solid #16883f;
+  outline-offset: 3px;
+}
+.dp-page .dp-detail-link {
+  align-self: flex-start;
+  border: 0;
+  padding: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #16883f;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dp-page .dp-detail-link:hover {
+  background: transparent;
+  color: #117435;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .dp-card small,
 .dp-form small {
@@ -147,6 +192,15 @@
   margin-top: auto;
   padding-top: 16px;
   border-top: 1px solid #e6ebe6;
+  gap: 6px;
+}
+.dp-page .dp-card-actions button {
+  font-size: 13px;
+  white-space: nowrap;
+  padding: 8px 10px;
+}
+.dp-card-actions > :first-child {
+  margin-right: auto;
 }
 .dp-form {
   display: flex;

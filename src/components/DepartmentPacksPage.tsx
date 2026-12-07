@@ -418,12 +418,12 @@ export function DepartmentPacksPage({
             const missing = pack.skills.length - count;
             return (
               <article className="dp-card" key={pack.id}>
-                <div className="dp-actions">
+                <div className="dp-card-heading">
                   <span className="dp-pill">{pack.departmentName}</span>
                   <span
-                    className={`dp-pill ${missing && count ? "amber" : ""}`}
+                    className={`dp-card-status ${missing && count ? "amber" : ""}`}
                   >
-                    已装 {count}/{pack.skills.length}
+                    已安装 {count}/{pack.skills.length}
                   </span>
                 </div>
                 <button
@@ -433,15 +433,16 @@ export function DepartmentPacksPage({
                 >
                   {pack.name}
                 </button>
-                <p>{pack.description || "暂无简介"}</p>
-                <div className="dp-tags">
-                  {pack.skills.slice(0, 4).map((s) => (
-                    <span key={s.id}>{s.displayName}</span>
-                  ))}
-                  {pack.skills.length > 4 && (
-                    <span>＋{pack.skills.length - 4}</span>
-                  )}
-                </div>
+                <p className="dp-card-description">
+                  {pack.description || "暂无简介"}
+                </p>
+                <button
+                  className="dp-detail-link"
+                  disabled={busy}
+                  onClick={() => void openDetail(pack)}
+                >
+                  查看详情 <span aria-hidden="true">→</span>
+                </button>
                 <small>
                   {pack.skills.length} 个 Skill ·{" "}
                   {new Date(pack.updatedAt).toLocaleDateString()} 更新
@@ -469,18 +470,9 @@ export function DepartmentPacksPage({
                     </button>
                   )}
                   {canManage(pack) && (
-                    <>
-                      <button disabled={busy} onClick={() => edit(pack)}>
-                        编辑
-                      </button>
-                      <button
-                        className="danger"
-                        disabled={busy}
-                        onClick={() => setDeleting(pack)}
-                      >
-                        删除
-                      </button>
-                    </>
+                    <button disabled={busy} onClick={() => edit(pack)}>
+                      编辑
+                    </button>
                   )}
                 </div>
               </article>
