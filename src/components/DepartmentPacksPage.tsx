@@ -83,13 +83,16 @@ export function DepartmentPacksPage({
     (user.role === "ADMIN" ||
       sameDepartment(user.departmentPath, pack.departmentPath));
   const reloadSequence = useRef(0);
+  const hasLoadedPacks = useRef(false);
   async function reload() {
     const sequence = ++reloadSequence.current;
-    setLoading(true);
+    // Keep the current list visible during background refreshes, even if empty.
+    setLoading(!hasLoadedPacks.current);
     try {
       const values = await departmentPacksApi.list();
       if (sequence !== reloadSequence.current) return;
       reconcilePackOwnership(values.map((pack) => pack.id));
+      hasLoadedPacks.current = true;
       setPacks(values);
       onCount(values.length);
       setError("");
@@ -103,6 +106,7 @@ export function DepartmentPacksPage({
   useEffect(() => {
     if (user) void reload();
     else {
+      hasLoadedPacks.current = false;
       setPacks([]);
       onCount(0);
       setLoading(false);
