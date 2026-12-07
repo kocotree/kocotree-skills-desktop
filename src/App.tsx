@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button, Dropdown, Modal, Spin, Tooltip, Toast, ToastViewport } from "./components/ui";
 import {
   AUTH_INVALIDATED_EVENT,
@@ -1097,14 +1098,10 @@ function App() {
 
   /** 打开系统浏览器完成飞书授权，并继续此前被拦截的操作。 */
   async function handleSignIn(
-    restart = false,
     openBrowser = true,
     copyWhenReady = false,
   ): Promise<void> {
     const requestId = ++loginAttemptRef.current;
-    if (restart) {
-      skillApi.cancelSignIn();
-    }
     setLoginError("");
     setLoginUrl(null);
     setLoginWaiting(true);
@@ -1146,6 +1143,18 @@ function App() {
       if (loginAttemptRef.current === requestId) {
         setLoginWaiting(false);
       }
+    }
+  }
+
+  /** 复用当前授权链接，让已打开的浏览器页面仍能完成这次登录。 */
+  async function reopenLogin(): Promise<void> {
+    if (!loginWaiting || !loginUrl) return;
+    const requestId = loginAttemptRef.current;
+    try {
+      await openUrl(loginUrl);
+    } catch {
+      if (loginAttemptRef.current !== requestId) return;
+      Toast.error("无法打开浏览器，请复制登录链接后打开");
     }
   }
 
@@ -2037,7 +2046,7 @@ function App() {
                 <strong>正在等待飞书授权</strong>
               </div>
               <div className="login-actions">
-                <Button theme="solid" type="primary" block onClick={() => void handleSignIn(true)}>
+                <Button theme="solid" type="primary" block disabled={!loginUrl} onClick={() => void reopenLogin()}>
                   重新打开
                 </Button>
                 <Button block disabled={!loginUrl} onClick={() => void copyLoginLink()}>
@@ -2054,7 +2063,7 @@ function App() {
               <Button theme="solid" type="primary" block onClick={() => void handleSignIn()}>
                 打开浏览器
               </Button>
-              <Button block onClick={() => void handleSignIn(false, false, true)}>
+              <Button block onClick={() => void handleSignIn(false, true)}>
                 复制登录链接
               </Button>
               <small>复制链接后，可以粘贴到你常用或已经登录飞书的浏览器中。</small>
