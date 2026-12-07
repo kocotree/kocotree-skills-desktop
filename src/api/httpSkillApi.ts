@@ -1,3 +1,4 @@
+import { HttpDepartmentPacksApi } from "./httpDepartmentPacksApi";
 import type {
   CatalogEventListener,
   CreateSkillDto,
@@ -33,6 +34,7 @@ export class HttpSkillApi implements SkillApi {
       window.dispatchEvent(new Event(AUTH_INVALIDATED_EVENT));
     },
   );
+  readonly departmentPacks = new HttpDepartmentPacksApi(this.http);
   private readonly catalog = new HttpCatalogApi(this.http);
   private readonly installation = new HttpInstallationApi(this.http);
   private readonly mySkills = new HttpMySkillsApi(this.http);

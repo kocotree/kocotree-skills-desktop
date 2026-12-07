@@ -298,3 +298,41 @@ export class SkillApiError extends Error {
     this.details = details;
   }
 }
+
+export interface DepartmentPackSkillItemDto extends SkillSummaryDto {
+  slug: string;
+  departmentName: string;
+}
+
+export interface DepartmentPackDto {
+  id: string;
+  name: string;
+  departmentName: string;
+  departmentPath: string[];
+  revision: number;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: { id: string; name: string } | null;
+  skills: DepartmentPackSkillItemDto[];
+}
+
+export interface CreateDepartmentPackInput {
+  name: string;
+  description: string;
+  skillIds: string[];
+}
+
+export type UpdateDepartmentPackInput = CreateDepartmentPackInput & {
+  expectedRevision: number;
+};
+
+export interface PendingPackDraft {
+  justAddedSkillId?: string;
+  packId: string | null;
+  expectedRevision?: number;
+  name: string;
+  description: string;
+  departmentName: string;
+  selectedSkillIds: string[];
+}

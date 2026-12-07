@@ -1,3 +1,4 @@
+import { departmentPackRoutes } from "./routes/department-pack.route";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
@@ -49,6 +50,7 @@ export function buildApp() {
   void app.register(businessScenarioRoutes, {
     prefix: "/api",
   });
+  void app.register(departmentPackRoutes, { prefix: "/api" });
   app.get("/health", async () => ({
     ok: true,
   }));

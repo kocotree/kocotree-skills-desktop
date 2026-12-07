@@ -1,3 +1,5 @@
+import { MockDepartmentPacksApi } from "./mockDepartmentPacksApi";
+import { mockDepartmentPacks } from "./mockData";
 import JSZip from "jszip";
 import {
   SkillApiError,
@@ -102,6 +104,7 @@ function comparePopularSkills(left: SkillDetailDto, right: SkillDetailDto): numb
  * @returns 可注入 React 页面使用的 SkillApi 实例。
  */
 export class MockSkillApi implements SkillApi {
+  readonly departmentPacks = new MockDepartmentPacksApi(structuredClone(mockDepartmentPacks), () => this.currentUser, () => this.skills);
   private readonly delayMs: number;
   private readonly skills = clone(mockSkillDetails);
   private readonly versions = new Map(Object.entries(mockVersions).map(([id, items]) => [id, clone(items)]));

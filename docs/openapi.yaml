@@ -25,6 +25,127 @@ tags:
   - name: Notifications
     description: 应用内弱提醒。
 paths:
+  /api/department-packs:
+    get:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: get 部门包
+      parameters:
+        - { name: department, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DepartmentPack'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: post 部门包
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDepartmentPackInput'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPack'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /api/department-packs/{packId}:
+    parameters:
+      - name: packId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: get 部门包
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPack'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: patch 部门包
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDepartmentPackInput'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPack'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: delete 部门包
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPackDeleteResult'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /api/users/me:
     get:
       tags: [Users]
@@ -679,6 +800,58 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    DepartmentPackDeleteResult:
+      type: object
+    CreateDepartmentPackInput:
+      type: object
+      required: [name, skillIds]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 32 }
+        description: { type: string, default: '', maxLength: 500 }
+        skillIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string, format: uuid }
+    UpdateDepartmentPackInput:
+      allOf:
+        - $ref: '#/components/schemas/CreateDepartmentPackInput'
+        - type: object
+          required: [expectedRevision]
+          properties:
+            expectedRevision: { type: integer, minimum: 0 }
+    DepartmentPackSkillItem:
+      allOf:
+        - $ref: '#/components/schemas/SkillSummary'
+        - type: object
+          required: [slug, departmentName]
+          properties:
+            slug: { type: string }
+            departmentName: { type: string }
+    DepartmentPack:
+      type: object
+      required: [id, name, departmentName, departmentPath, revision, description, createdAt, updatedAt, updatedBy, skills]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        departmentName: { type: string }
+        departmentPath:
+          type: array
+          items: { type: string }
+        revision: { type: integer, minimum: 0 }
+        description: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        updatedBy:
+          type: [object, 'null']
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/DepartmentPackSkillItem'
     ErrorResponse:
       type: object
       required: [code, data, msg]

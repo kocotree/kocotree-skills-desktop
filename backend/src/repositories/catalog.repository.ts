@@ -100,6 +100,12 @@ const skillDetailInclude = {
 } satisfies Prisma.SkillInclude;
 
 export const catalogRepository = {
+  listSkillSummariesByIds(ids: string[]) {
+    return prisma.skill.findMany({
+      where: { id: { in: ids }, status: "PUBLISHED", latestVersionId: { not: null } },
+      select: skillSummarySelect,
+    });
+  },
   listBusinessScenarios() {
     return prisma.businessScenario.findMany({
       where: { status: "ACTIVE" },

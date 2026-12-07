@@ -67,10 +67,12 @@ model User {
   lastLoginAt   DateTime?   @map("last_login_at") @db.Timestamptz(6)
   createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  tokens               UserToken[]
-  createdSkills        Skill[]             @relation("SkillCreatedBy")
-  createdSkillVersions SkillVersion[]      @relation("SkillVersionCreatedBy")
-  installSessions      InstallSession[]
+  tokens                 UserToken[]
+  createdSkills          Skill[]             @relation("SkillCreatedBy")
+  createdSkillVersions   SkillVersion[]      @relation("SkillVersionCreatedBy")
+  installSessions        InstallSession[]
+  createdDepartmentPacks DepartmentPack[]    @relation("DepartmentPackCreatedBy")
+  updatedDepartmentPacks DepartmentPack[]    @relation("DepartmentPackUpdatedBy")
 
   @@map("users")
 }
@@ -91,9 +93,10 @@ model Skill {
   creator            User?               @relation("SkillCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   versions           SkillVersion[]      @relation("SkillVersions")
   latestVersion      SkillVersion?       @relation("LatestSkillVersion", fields: [latestVersionId], references: [id], onDelete: SetNull)
-  tags               SkillTag[]
-  businessScenarios  SkillBusinessScenario[]
-  installSessions    InstallSession[]
+  tags                SkillTag[]
+  businessScenarios   SkillBusinessScenario[]
+  installSessions     InstallSession[]
+  departmentPackItems DepartmentPackItem[]
 
   @@index([status], map: "skills_status_idx")
   @@index([installCount(sort: Desc)], map: "skills_install_count_idx")
@@ -251,4 +254,38 @@ model UserToken {
   @@index([clientType], map: "user_tokens_client_type_idx")
   @@index([lastUsedAt(sort: Desc)], map: "user_tokens_last_used_at_idx")
   @@map("user_tokens")
+}
+
+model DepartmentPack {
+  departmentPath String[]             @default([]) @map("department_path")
+  revision       Int                  @default(0)
+  id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String
+  departmentName String               @map("department_name")
+  description    String               @default("")
+  createdBy      String?              @map("created_by") @db.Uuid
+  updatedBy      String?              @map("updated_by") @db.Uuid
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator        User?                @relation("DepartmentPackCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater        User?                @relation("DepartmentPackUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+  items          DepartmentPackItem[]
+
+  @@index([departmentName], map: "department_packs_department_name_idx")
+  @@index([updatedAt(sort: Desc)], map: "department_packs_updated_at_idx")
+  @@map("department_packs")
+}
+
+model DepartmentPackItem {
+  id        String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packId    String         @map("pack_id") @db.Uuid
+  skillId   String         @map("skill_id") @db.Uuid
+  sortOrder Int            @default(0) @map("sort_order")
+  addedAt   DateTime       @default(now()) @map("added_at") @db.Timestamptz(6)
+  pack      DepartmentPack @relation(fields: [packId], references: [id], onDelete: Cascade)
+  skill     Skill          @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([packId, skillId], map: "department_pack_items_pack_skill_key")
+  @@index([skillId], map: "department_pack_items_skill_id_idx")
+  @@map("department_pack_items")
 }

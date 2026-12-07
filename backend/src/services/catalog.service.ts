@@ -38,7 +38,7 @@ function encodeDepartmentKey(path: string[]): string {
   return Buffer.from(JSON.stringify(path), "utf8").toString("base64url");
 }
 
-function getDepartmentDisplayName(path: string[]): string {
+export function getDepartmentDisplayName(path: string[]): string {
   const storedName = path[path.length - 1] || "";
   const pathName = storedName
     .split(/\s*[\\/／>＞]\s*/u)
@@ -306,6 +306,13 @@ export const catalogService = {
       page,
       pageSize,
     };
+  },
+
+  async getSkillSummaries(ids: string[]) {
+    if (!ids.length) return [];
+    const skills = await catalogRepository.listSkillSummariesByIds(ids);
+    const fallbackFiles = await loadFallbackFiles(skills.map(skill => skill.latestVersion));
+    return skills.map(skill => toSkillSummary(skill, skill.latestVersion ? fallbackFiles.get(skill.latestVersion.id) : undefined));
   },
 
   async getSkill(skillId: string) {

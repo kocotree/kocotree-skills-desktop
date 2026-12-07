@@ -1,3 +1,6 @@
+import { DepartmentPacksPage } from "./components/DepartmentPacksPage";
+import { markManual, forgetSkill } from "./api/departmentPackOwnership";
+import type { PendingPackDraft } from "./api";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button, Dropdown, Modal, Spin, Tooltip, Toast, ToastViewport } from "./components/ui";
@@ -49,6 +52,7 @@ import {
 import "./App.css";
 
 type PageKey =
+  | "packs"
   | "browse"
   | "published"
   | "upload"
@@ -890,6 +894,52 @@ function BrowsePage({
  */
 function App() {
   const [activePage, setActivePage] = useState<PageKey>("browse");
+  const [packDraft, setPackDraft] = useState<PendingPackDraft | null>(null);
+  const [pendingPackReturn, setPendingPackReturn] = useState<
+    (PendingPackDraft & { uploadSessionKey: number }) | null
+  >(null);
+  const [packCount, setPackCount] = useState(0);
+  const [packsBusy, setPacksBusy] = useState(false);
+
+  async function startUploadFromPack(
+    draft: PendingPackDraft,
+    record?: LocalSkillRecord,
+  ) {
+    const prepared = record
+      ? await inspectPreparedLocalSkillPackage(
+          await localSkillService.packageSkill(
+            record.resolvedPath || record.installPath,
+            record.skillName,
+          ),
+        )
+      : null;
+    setPendingPackReturn({ ...draft, uploadSessionKey: nextUploadSession() });
+    setPackDraft(null);
+    setUploadTargetSkill(null);
+    setUploadInitialPackage(prepared);
+    setUploadSourceRecord(record ?? null);
+    setUploadReturnPage("packs");
+    setActivePage("upload");
+  }
+
+  function returnToPack(skillId?: string) {
+    if (!pendingPackReturn || pendingPackReturn.uploadSessionKey !== uploadSessionKey) return;
+    const { uploadSessionKey: _sessionKey, ...draft } = pendingPackReturn;
+    setPackDraft({
+      ...draft,
+      justAddedSkillId: skillId ?? draft.justAddedSkillId,
+      selectedSkillIds: skillId
+        ? [...new Set([...draft.selectedSkillIds, skillId])]
+        : draft.selectedSkillIds,
+    });
+    setPendingPackReturn(null);
+    setUploadTargetSkill(null);
+    setUploadInitialPackage(null);
+    setUploadSourceRecord(null);
+    nextUploadSession();
+    setActivePage("packs");
+  }
+
   const appUpdate = useAppUpdater();
   const [selectedSkill, setSelectedSkill] = useState<SkillSummaryDto | null>(null);
   const [highlightedBrowseSkillId, setHighlightedBrowseSkillId] = useState<string | null>(null);
@@ -898,6 +948,12 @@ function App() {
   const [uploadSourceRecord, setUploadSourceRecord] = useState<LocalSkillRecord | null>(null);
   const [uploadReturnPage, setUploadReturnPage] = useState<PageKey>("browse");
   const [uploadSessionKey, setUploadSessionKey] = useState(0);
+  const uploadSessionRef = useRef(0);
+  function nextUploadSession() {
+    const key = ++uploadSessionRef.current;
+    setUploadSessionKey(key);
+    return key;
+  }
   const [browseRefreshKey, setBrowseRefreshKey] = useState(0);
   const [publishedRefreshKey, setPublishedRefreshKey] = useState(0);
   const [catalogEvent, setCatalogEvent] =
@@ -1011,6 +1067,9 @@ function App() {
     skillApi.getCurrentUser().then(setCurrentUser).catch((reason: unknown) => {
       console.error("[KocotreeSkills] 当前用户状态加载失败", reason);
       setCurrentUser(null);
+      setPackDraft(null);
+      setPendingPackReturn(null);
+      nextUploadSession();
     }).finally(() => setAuthResolved(true));
   }, []);
 
@@ -1019,6 +1078,9 @@ function App() {
       clearBrowseCache();
       setCatalogEvent(null);
       setCurrentUser(null);
+      setPackDraft(null);
+      setPendingPackReturn(null);
+      nextUploadSession();
       setAuthResolved(true);
       setUnreadCount(0);
       setSelectedSkill(null);
@@ -1185,6 +1247,9 @@ function App() {
       clearBrowseCache();
       setCatalogEvent(null);
       setCurrentUser(null);
+      setPackDraft(null);
+      setPendingPackReturn(null);
+      nextUploadSession();
       setUnreadCount(0);
       setSelectedSkill(null);
       setMetadataSkill(null);
@@ -1271,6 +1336,7 @@ function App() {
         target: "~/.kocotree-skills/skills",
       });
       const localResult = await installer.install({ skill: detail, version, ticket, force });
+      markManual(localResult.record);
       await skillApi.recordInstallation({
         eventId: crypto.randomUUID(),
         skillId: skill.id,
@@ -1443,6 +1509,9 @@ function App() {
           });
       setLocalSkills(items);
       setInstalledSkillIds(installedSkillIdsFromRecords(items));
+      for (const id of new Set(records.map(record => record.skillId))) {
+        if (id && !items.some(record => record.skillId === id)) forgetSkill(id);
+      }
       setUninstallPrompt(null);
       Toast.success(`${displayName} 已移到系统回收站`);
     } catch (reason) {
@@ -1514,11 +1583,17 @@ function App() {
         return;
       }
 
+      // Preserve the unfinished pack draft, but detach this unrelated upload.
+      if (pendingPackReturn) {
+        const { uploadSessionKey: _sessionKey, ...draft } = pendingPackReturn;
+        setPackDraft(draft);
+        setPendingPackReturn(null);
+      }
       setUploadTargetSkill(targetSkill);
       setUploadInitialPackage(parsed);
       setUploadSourceRecord(record);
       setUploadReturnPage(activePage);
-      setUploadSessionKey((current) => current + 1);
+      nextUploadSession();
       setActivePage("upload");
     } catch (reason) {
       console.error("[KocotreeSkills] 本地 Skill 云端同步准备失败", reason);
@@ -1532,7 +1607,8 @@ function App() {
     }
   }
 
-  async function handlePublished(skill: SkillSummaryDto): Promise<void> {
+  async function handlePublished(skill: SkillSummaryDto, sessionKey: number): Promise<void> {
+    if (sessionKey !== uploadSessionRef.current) return;
     const sourceRecord = uploadSourceRecord;
     if (sourceRecord && usesRealInstaller) {
       try {
@@ -1553,14 +1629,18 @@ function App() {
         Toast.error("云端发布成功，但本地云端关联保存失败，请重新扫描后再试");
       }
     }
+    if (sessionKey !== uploadSessionRef.current) return;
     clearBrowseCache();
     setBrowseRefreshKey((current) => current + 1);
     setPublishedRefreshKey((current) => current + 1);
     setUploadTargetSkill(null);
     setUploadInitialPackage(null);
     setUploadSourceRecord(null);
-    setUploadSessionKey((current) => current + 1);
-    setActivePage(sourceRecord ? uploadReturnPage : "browse");
+    if (pendingPackReturn?.uploadSessionKey === sessionKey) returnToPack(skill.id);
+    else {
+      nextUploadSession();
+      setActivePage(sourceRecord ? uploadReturnPage : "browse");
+    }
     setSelectedSkill(null);
     Toast.success(`${skill.displayName} v${skill.currentVersion.version} 发布成功`);
   }
@@ -1645,7 +1725,7 @@ function App() {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className="sidebar" inert={packsBusy}>
         <div className="brand">
           <img
             className="brand-symbol"
@@ -1674,13 +1754,14 @@ function App() {
             aria-label="上传 Skill"
             title="上传 Skill"
             onClick={() => requireAuth(() => {
+              if (pendingPackReturn?.uploadSessionKey === uploadSessionKey) { setActivePage("upload"); return; }
               if (uploadTargetSkill) {
                 setUploadTargetSkill(null);
               }
               setUploadInitialPackage(null);
               setUploadSourceRecord(null);
               setUploadReturnPage("browse");
-              setUploadSessionKey((current) => current + 1);
+              nextUploadSession();
               setActivePage("upload");
             })}
           >
@@ -1696,6 +1777,15 @@ function App() {
           >
             <AppIcon name="library" size={20} />
             <span>我发布的 Skill</span>
+          </button>
+          <button
+            className={activePage === "packs" ? "active" : ""}
+            type="button"
+            onClick={() => setActivePage("packs")}
+          >
+            <AppIcon name="library" size={20} />
+            <span>部门包</span>
+            <span className="local-nav-count">{packCount}</span>
           </button>
         </nav>
 
@@ -1844,6 +1934,24 @@ function App() {
             </button>
           </aside>
         )}
+        <div hidden={activePage !== "packs"}>
+          <DepartmentPacksPage
+            active={activePage === "packs"}
+            key={currentUser?.id ?? "anonymous"}
+            user={currentUser}
+            records={localSkills}
+            draft={activePage === "packs" ? packDraft : null}
+            onDraft={setPackDraft}
+            onUpload={startUploadFromPack}
+            onRecords={items => {
+              setLocalSkills(items);
+              setInstalledSkillIds(installedSkillIdsFromRecords(items));
+            }}
+            onCount={setPackCount}
+            onLogin={() => setLoginVisible(true)}
+            onBusy={setPacksBusy}
+          />
+        </div>
         {activePage === "browse" ? (
           <BrowsePage
             authenticated={currentUser !== null}
@@ -1909,19 +2017,21 @@ function App() {
         ) : null}
         {currentUser && (
           <div className="upload-page-host" hidden={activePage !== "upload"}>
+            {pendingPackReturn?.uploadSessionKey === uploadSessionKey && <aside className="dp-tip">正在为「{pendingPackReturn.name || "未命名部门包"}」补充新 Skill，发布后自动加入当前包，原有草稿不会丢失<button onClick={() => returnToPack()}>取消并返回建包</button></aside>}
             <UploadPage
               key={uploadSessionKey}
               targetSkill={uploadTargetSkill}
               initialPackage={uploadInitialPackage}
               currentUser={currentUser}
               onCancel={() => {
+                if (pendingPackReturn?.uploadSessionKey === uploadSessionKey) { returnToPack(); return; }
                 setUploadTargetSkill(null);
                 setUploadInitialPackage(null);
                 setUploadSourceRecord(null);
-                setUploadSessionKey((current) => current + 1);
+                nextUploadSession();
                 setActivePage(uploadSourceRecord ? uploadReturnPage : "browse");
               }}
-              onPublished={handlePublished}
+              onPublished={skill => handlePublished(skill, uploadSessionKey)}
               onSwitchToCreate={() => setUploadTargetSkill(null)}
             />
           </div>

@@ -371,3 +371,9 @@ export const mockNotifications: NotificationDto[] = [
     createdAt: "2026-07-15T03:10:00.000Z",
   },
 ];
+
+export const mockDepartmentPacks = [{
+  id: "8ec77ad6-9f3f-463f-915f-c6b8fa064f01", name: "运营办 · 新人入门包", departmentPath: [...mockUsers.current.departmentPath], revision: 0, departmentName: "运营办", description: "入职常用 Skill，支持按需补齐。",
+  createdAt: syncedAt, updatedAt: syncedAt, updatedBy: { id: mockUsers.current.id, name: mockUsers.current.name },
+  skills: mockSkillDetails.slice(0, 3).map(skill => ({ ...skill, slug: skill.skillName, departmentName: skill.owner.departmentPath[skill.owner.departmentPath.length - 1] || "" })),
+}];
