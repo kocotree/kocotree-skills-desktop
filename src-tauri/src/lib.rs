@@ -8,12 +8,12 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder
-            .plugin(tauri_plugin_process::init())
-            .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-                log::info!("收到新的桌面应用实例参数: {argv:?}");
+                auth_callback::forward_desktop_auth_callback(app, &argv);
                 auth_callback::focus_main_window(app);
-            }));
+            }))
+            .plugin(tauri_plugin_process::init())
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     builder
@@ -26,6 +26,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             auth_callback::begin_desktop_auth_callback,
+            auth_callback::log_desktop_auth_stage,
             installer::get_agent_installation_status,
             installer::install_skill,
             installer::package_local_skill,

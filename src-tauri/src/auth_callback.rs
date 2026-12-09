@@ -17,6 +17,38 @@ pub struct DesktopAuthCallback {
     callback_url: String,
 }
 
+#[cfg(desktop)]
+pub fn forward_desktop_auth_callback(app: &AppHandle, argv: &[String]) {
+    let [_, candidate] = argv else { return };
+    let Ok(url) = tauri::Url::parse(candidate) else { return };
+    if url.scheme() != "kocotree-skills"
+        || url.host_str() != Some("auth")
+        || url.path() != "/callback"
+    {
+        return;
+    }
+
+    match app.emit(CALLBACK_EVENT, candidate) {
+        Ok(()) => log::info!("desktop-auth: native_callback_emitted"),
+        Err(_) => log::warn!("desktop-auth: native_callback_emit_failed"),
+    }
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopAuthStage {
+    WebviewCallbackReceived,
+    AttemptIgnored,
+    ExchangeStarted,
+    ExchangeSucceeded,
+    ExchangeFailed,
+}
+
+#[tauri::command]
+pub fn log_desktop_auth_stage(stage: DesktopAuthStage) {
+    log::info!("desktop-auth: {stage:?}");
+}
+
 pub fn focus_main_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("无法激活主窗口：窗口不存在");

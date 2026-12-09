@@ -133,6 +133,17 @@ function readStoredSession(): StoredDesktopSession | null {
   return migratedSession;
 }
 
+type DesktopAuthStage =
+  | "webview_callback_received"
+  | "attempt_ignored"
+  | "exchange_started"
+  | "exchange_succeeded"
+  | "exchange_failed";
+
+function logDesktopAuthStage(stage: DesktopAuthStage): void {
+  void invoke("log_desktop_auth_stage", { stage }).catch(() => undefined);
+}
+
 /** Tauri 桌面端飞书 OAuth 身份适配器。 */
 export class DesktopAuthApi {
   private token = readStoredSession()?.token ?? null;
@@ -173,12 +184,14 @@ export class DesktopAuthApi {
         continue;
       }
 
+      logDesktopAuthStage("webview_callback_received");
       const attemptId = url.searchParams.get("attempt");
       if (
         attemptId &&
         (this.cancelledAttempts.has(attemptId) ||
           this.completedAttempts.has(attemptId))
       ) {
+        logDesktopAuthStage("attempt_ignored");
         continue;
       }
       if (
@@ -186,6 +199,7 @@ export class DesktopAuthApi {
         this.pendingLogin &&
         attemptId !== this.pendingLogin.attemptId
       ) {
+        logDesktopAuthStage("attempt_ignored");
         continue;
       }
 
@@ -206,7 +220,9 @@ export class DesktopAuthApi {
         attemptId || this.pendingLogin?.attemptId || null;
 
       try {
+        logDesktopAuthStage("exchange_started");
         const result = await this.exchangeCode(code);
+        logDesktopAuthStage("exchange_succeeded");
         if (
           activeAttemptId &&
           (this.cancelledAttempts.has(activeAttemptId) ||
@@ -226,6 +242,7 @@ export class DesktopAuthApi {
         }
         this.resolvePending(result.user);
       } catch (reason) {
+        logDesktopAuthStage("exchange_failed");
         if (
           activeAttemptId &&
           (this.cancelledAttempts.has(activeAttemptId) ||
