@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "log:allow-log",
     "core:event:default",
     "deep-link:default",
     "opener:default",

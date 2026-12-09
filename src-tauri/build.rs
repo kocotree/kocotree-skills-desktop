@@ -3,6 +3,8 @@
 /// 参数：无。
 /// 返回值：无；构建失败由 Tauri 构建脚本直接终止进程。
 fn main() {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-env-changed=VITE_API_BASE_URL");
     println!("cargo:rerun-if-changed=icons/32x32.png");
     println!("cargo:rerun-if-changed=icons/128x128.png");
     println!("cargo:rerun-if-changed=icons/128x128@2x.png");

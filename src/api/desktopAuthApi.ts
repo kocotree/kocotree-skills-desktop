@@ -1,3 +1,4 @@
+import { traceAuth, safeError } from "./authDiagnostics";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
@@ -74,8 +75,10 @@ function clearStoredSession(): void {
 function saveStoredSession(session: StoredDesktopSession): void {
   try {
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    traceAuth("session_storage_saved");
     localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
   } catch {
+    traceAuth("session_storage_failed");
     // 持久化失败不影响本次登录会话。
   }
   try {
@@ -141,7 +144,7 @@ type DesktopAuthStage =
   | "exchange_failed";
 
 function logDesktopAuthStage(stage: DesktopAuthStage): void {
-  void invoke("log_desktop_auth_stage", { stage }).catch(() => undefined);
+  traceAuth(stage);
 }
 
 /** Tauri 桌面端飞书 OAuth 身份适配器。 */
@@ -156,42 +159,71 @@ export class DesktopAuthApi {
 
   private initialize(): Promise<void> {
     if (!isTauri()) {
+      traceAuth("initialize_not_tauri");
       return Promise.resolve();
     }
     if (!this.initializePromise) {
-      this.initializePromise = this.initializeDeepLinks();
+      this.initializePromise = this.initializeDeepLinks().catch(reason => {
+        traceAuth("initialize_failed", {error:safeError(reason)});
+        this.initializePromise = null;
+        throw reason;
+      });
     }
     return this.initializePromise;
   }
 
   private async initializeDeepLinks(): Promise<void> {
-    await listen<string>("desktop-auth-callback", (event) => {
-      void this.handleDeepLinks([event.payload]);
-    });
-    await onOpenUrl((urls) => {
-      void this.handleDeepLinks(urls);
-    });
-    const currentUrls = await getCurrent();
-    if (currentUrls) {
-      await this.handleDeepLinks(currentUrls);
+    traceAuth("initialize_started");
+    const unlisteners: Array<() => void> = [];
+    try {
+      traceAuth("callback_listener_registering");
+      unlisteners.push(await listen<string>("desktop-auth-callback", (event) => {
+        traceAuth("callback_event_entered", {source:"native", payloadType:typeof event.payload});
+        void this.handleDeepLinks([event.payload]).catch(reason => traceAuth("callback_handler_failed",{error:safeError(reason)}));
+      }));
+      traceAuth("callback_listener_ready");
+      unlisteners.push(await onOpenUrl((urls) => {
+        traceAuth("callback_event_entered",{source:"deep_link", count:urls.length});
+        void this.handleDeepLinks(urls).catch(reason => traceAuth("callback_handler_failed",{error:safeError(reason)}));
+      }));
+      traceAuth("deep_link_listener_ready");
+      let probeReceived = false;
+      const probe = Math.floor(Math.random() * 1_000_000);
+      const stopProbe = await listen<number>("desktop-auth-diagnostic-probe", event => {
+        if(event.payload === probe) { probeReceived = true; traceAuth("probe_received",{probe}); }
+      });
+      unlisteners.push(stopProbe);
+      void invoke("probe_auth_event",{probe}).then(()=>traceAuth("probe_command_ok",{probe})).catch(reason=>traceAuth("probe_command_failed",{error:safeError(reason)}));
+      setTimeout(()=>{traceAuth("probe_result",{received:probeReceived,probe});stopProbe();},5000);
+      traceAuth("cold_start_callback_reading");
+      const currentUrls = await getCurrent();
+      traceAuth("cold_start_callback_read", {count:currentUrls?.length ?? 0});
+      if (currentUrls) await this.handleDeepLinks(currentUrls);
+      traceAuth("initialize_completed");
+    } catch(reason) {
+      for(const stop of unlisteners) stop();
+      throw reason;
     }
   }
 
   private async handleDeepLinks(urls: string[]): Promise<void> {
     for (const rawUrl of urls) {
+      traceAuth("callback_parsing",{payloadType:typeof rawUrl, pending:!!this.pendingLogin});
       const url = this.parseCallbackUrl(rawUrl);
       if (!url) {
+        traceAuth("callback_rejected",{reason:"invalid_url_or_route"});
         continue;
       }
 
       logDesktopAuthStage("webview_callback_received");
       const attemptId = url.searchParams.get("attempt");
+      traceAuth("callback_fields",{hasAttempt:!!attemptId, matchesPending:!!attemptId && attemptId===this.pendingLogin?.attemptId, hasCode:url.searchParams.has("code"), hasError:url.searchParams.has("error")});
       if (
         attemptId &&
         (this.cancelledAttempts.has(attemptId) ||
           this.completedAttempts.has(attemptId))
       ) {
-        logDesktopAuthStage("attempt_ignored");
+        traceAuth("attempt_ignored",{cancelled:!!attemptId && this.cancelledAttempts.has(attemptId),completed:!!attemptId && this.completedAttempts.has(attemptId), mismatched:!!this.pendingLogin && attemptId!==this.pendingLogin.attemptId});
         continue;
       }
       if (
@@ -199,12 +231,13 @@ export class DesktopAuthApi {
         this.pendingLogin &&
         attemptId !== this.pendingLogin.attemptId
       ) {
-        logDesktopAuthStage("attempt_ignored");
+        traceAuth("attempt_ignored",{cancelled:!!attemptId && this.cancelledAttempts.has(attemptId),completed:!!attemptId && this.completedAttempts.has(attemptId), mismatched:!!this.pendingLogin && attemptId!==this.pendingLogin.attemptId});
         continue;
       }
 
       const error = url.searchParams.get("error");
       if (error) {
+        traceAuth("oauth_error_callback");
         this.rejectPending(
           new SkillApiError("FEISHU_AUTH_FAILED", error),
         );
@@ -213,6 +246,7 @@ export class DesktopAuthApi {
 
       const code = url.searchParams.get("code");
       if (!code || this.processedCodes.has(code)) {
+        traceAuth("code_ignored",{missing:!code,duplicate:!!code && this.processedCodes.has(code)});
         continue;
       }
       this.processedCodes.add(code);
@@ -229,8 +263,10 @@ export class DesktopAuthApi {
             (this.pendingLogin &&
               activeAttemptId !== this.pendingLogin.attemptId))
         ) {
+          traceAuth("exchange_result_ignored",{reason:"cancelled_or_replaced_attempt"});
           continue;
         }
+        traceAuth("session_applying",{pending:!!this.pendingLogin});
         this.token = result.token;
         saveStoredSession({
           schemaVersion: 1,
@@ -242,7 +278,7 @@ export class DesktopAuthApi {
         }
         this.resolvePending(result.user);
       } catch (reason) {
-        logDesktopAuthStage("exchange_failed");
+        traceAuth("exchange_failed",{error:safeError(reason)});
         if (
           activeAttemptId &&
           (this.cancelledAttempts.has(activeAttemptId) ||
@@ -264,6 +300,7 @@ export class DesktopAuthApi {
       return null;
     }
 
+    traceAuth("callback_route",{schemeMatches:url.protocol === CALLBACK_SCHEME,hostMatches:url.hostname === CALLBACK_HOST,pathMatches:url.pathname === CUSTOM_CALLBACK_PATH,hasFragment:!!url.hash,development:import.meta.env.DEV});
     const isCustomProtocol =
       url.protocol === CALLBACK_SCHEME &&
       url.hostname === CALLBACK_HOST &&
@@ -277,22 +314,38 @@ export class DesktopAuthApi {
   }
 
   private async exchangeCode(code: string): Promise<ExchangeResult> {
-    const response = await fetch(apiUrl("/api/auth/desktop/exchange"), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ code }),
-    });
-    return readApiData<ExchangeResult>(response);
+    const started = performance.now();
+    const controller = new AbortController();
+    const timeout = setTimeout(()=>controller.abort(),30000);
+    try {
+      const endpoint = apiUrl("/api/auth/desktop/exchange");
+      traceAuth("exchange_request",{endpoint, online:navigator.onLine, timeoutMs:30000});
+      const response = await fetch(endpoint, {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({code}), signal:controller.signal,
+      });
+      traceAuth("exchange_response",{status:response.status, type:response.type, redirected:response.redirected, contentType:response.headers.get("content-type"), elapsedMs:Math.round(performance.now()-started)});
+      const result = await readApiData<ExchangeResult>(response);
+      if(!result || typeof result.token !== "string" || !result.token || !result.user || typeof result.expiresAt !== "string") {
+        throw new SkillApiError("INVALID_EXCHANGE_DATA","登录响应缺少会话信息");
+      }
+      traceAuth("exchange_payload_valid");
+      return result;
+    } catch(reason) {
+      traceAuth("exchange_request_failed",{elapsedMs:Math.round(performance.now()-started),aborted:controller.signal.aborted,online:navigator.onLine,error:safeError(reason)});
+      if(controller.signal.aborted) throw new SkillApiError("EXCHANGE_TIMEOUT","登录换码请求超时，请重试并导出诊断日志");
+      throw reason;
+    } finally {clearTimeout(timeout);}
   }
 
   private resolvePending(user: UserDto): void {
+    traceAuth("login_resolving",{pending:!!this.pendingLogin});
     const pending = this.takePendingLogin();
     pending?.resolve(user);
   }
 
   private rejectPending(reason: unknown): void {
+    traceAuth("login_rejecting",{pending:!!this.pendingLogin,error:safeError(reason)});
     const pending = this.takePendingLogin();
     pending?.reject(reason);
   }
@@ -337,11 +390,24 @@ export class DesktopAuthApi {
     return this.currentUserPromise;
   }
 
+  private async probeNetwork(): Promise<void> {
+    void invoke("diagnostic_health_check").catch(reason=>traceAuth("native_health_probe_failed",{error:safeError(reason)}));
+    const started = performance.now();
+    const controller = new AbortController();
+    const timeout = setTimeout(()=>controller.abort(),15000);
+    try {
+      const response = await fetch(apiUrl("/health"),{signal:controller.signal,cache:"no-store"});
+      traceAuth("webview_health_result",{status:response.status,elapsedMs:Math.round(performance.now()-started)});
+    } catch(reason) {traceAuth("webview_health_failed",{error:safeError(reason),elapsedMs:Math.round(performance.now()-started),aborted:controller.signal.aborted});}
+    finally {clearTimeout(timeout);}
+  }
+
   private async loadCurrentUser(): Promise<UserDto | null> {
+    traceAuth("current_user_started",{hasToken:!!this.token});
     const initialization = this.initialize();
     if (!this.token) {
       await initialization;
-      if (!this.token) return null;
+      if (!this.token) {traceAuth("current_user_no_session");return null;}
     }
     const token = this.token;
     if (!token) return null;
@@ -364,6 +430,7 @@ export class DesktopAuthApi {
         responsePromise,
       ]);
     } catch (reason) {
+      traceAuth("current_user_failed",{error:safeError(reason),aborted:controller.signal.aborted});
       if (controller.signal.aborted) {
         throw new SkillApiError(
           "REQUEST_TIMEOUT",
@@ -374,6 +441,7 @@ export class DesktopAuthApi {
     } finally {
       globalThis.clearTimeout(timeoutId);
     }
+    traceAuth("current_user_response",{status:response.status});
     if (response.status === 401) {
       this.clearToken();
       return null;
@@ -382,6 +450,7 @@ export class DesktopAuthApi {
   }
 
   async signIn(options: SignInOptions = {}): Promise<UserDto> {
+    traceAuth("login_started",{existingPending:!!this.pendingLogin,openBrowser:options.openBrowser!==false});
     if (!isTauri()) {
       throw new SkillApiError(
         "DESKTOP_RUNTIME_REQUIRED",
@@ -395,6 +464,7 @@ export class DesktopAuthApi {
       return this.pendingLogin.promise;
     }
 
+    void this.probeNetwork();
     const attemptId = createLoginAttemptId();
     let resolveLogin!: (user: UserDto) => void;
     let rejectLogin!: (reason: unknown) => void;
@@ -403,6 +473,7 @@ export class DesktopAuthApi {
       rejectLogin = reject;
     });
     const timeoutId = window.setTimeout(() => {
+      traceAuth("authorization_timeout");
       this.cancelPending(
         new SkillApiError(
           "FEISHU_AUTH_TIMEOUT",
@@ -420,7 +491,9 @@ export class DesktopAuthApi {
     };
 
     try {
+      traceAuth("login_waiting_for_initialize");
       await this.initialize();
+      traceAuth("login_initialize_ready");
       if (this.pendingLogin?.attemptId !== attemptId) {
         return promise;
       }
@@ -436,13 +509,16 @@ export class DesktopAuthApi {
       }
       loginUrl.searchParams.set("desktopAttemptId", attemptId);
       const authorizationUrl = loginUrl.toString();
+      traceAuth("authorization_url_ready",{origin:loginUrl.origin,path:loginUrl.pathname});
       if (this.pendingLogin?.attemptId !== attemptId) {
         return promise;
       }
       this.pendingLogin.authorizationUrl = authorizationUrl;
       options.onAuthorizationUrl?.(authorizationUrl);
       if (options.openBrowser !== false) {
+        traceAuth("browser_open_started");
         await openUrl(authorizationUrl);
+        traceAuth("browser_open_completed");
       }
     } catch (reason) {
       this.rejectPending(reason);
@@ -451,6 +527,7 @@ export class DesktopAuthApi {
   }
 
   cancelSignIn(): void {
+    traceAuth("login_cancelled");
     this.cancelPending(
       new SkillApiError("FEISHU_AUTH_CANCELLED", "已取消飞书登录"),
     );

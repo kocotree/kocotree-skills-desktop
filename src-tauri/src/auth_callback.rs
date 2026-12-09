@@ -19,8 +19,22 @@ pub struct DesktopAuthCallback {
 
 #[cfg(desktop)]
 pub fn forward_desktop_auth_callback(app: &AppHandle, argv: &[String]) {
-    let [_, candidate] = argv else { return };
-    let Ok(url) = tauri::Url::parse(candidate) else { return };
+    let _ = crate::diagnostics::record(
+        app,
+        "native_instance_received",
+        serde_json::json!({"argumentCount":argv.len()}),
+    );
+    let [_, candidate] = argv else {
+        let _ = crate::diagnostics::record(
+            app,
+            "native_arguments_rejected",
+            serde_json::json!({"reason":"expected_two_arguments"}),
+        );
+        return;
+    };
+    let Ok(url) = tauri::Url::parse(candidate) else {
+        return;
+    };
     if url.scheme() != "kocotree-skills"
         || url.host_str() != Some("auth")
         || url.path() != "/callback"
@@ -29,7 +43,14 @@ pub fn forward_desktop_auth_callback(app: &AppHandle, argv: &[String]) {
     }
 
     match app.emit(CALLBACK_EVENT, candidate) {
-        Ok(()) => log::info!("desktop-auth: native_callback_emitted"),
+        Ok(()) => {
+            log::info!("desktop-auth: native_callback_emitted");
+            let _ = crate::diagnostics::record(
+                app,
+                "native_callback_emitted",
+                serde_json::json!({"hasCode":url.query_pairs().any(|(k,_)|k=="code"),"hasAttempt":url.query_pairs().any(|(k,_)|k=="attempt")}),
+            );
+        }
         Err(_) => log::warn!("desktop-auth: native_callback_emit_failed"),
     }
 }

@@ -1,3 +1,4 @@
+import { traceAuth, safeError, exportDiagnostics, diagnosticSnapshot } from "./api/authDiagnostics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Dropdown, Modal, Spin, Tooltip, Toast, ToastViewport } from "./components/ui";
 import {
@@ -1101,6 +1102,7 @@ function App() {
     openBrowser = true,
     copyWhenReady = false,
   ): Promise<void> {
+    traceAuth("ui_login_clicked",{restart,openBrowser});
     const requestId = ++loginAttemptRef.current;
     if (restart) {
       skillApi.cancelSignIn();
@@ -1120,7 +1122,8 @@ function App() {
           }
         },
       });
-      if (loginAttemptRef.current !== requestId) return;
+      if (loginAttemptRef.current !== requestId) {traceAuth("ui_login_result_ignored");return;}
+      traceAuth("ui_login_success");
       setCurrentUser(user);
       setLoginVisible(false);
       Toast.success(`已以 ${user.name} 的身份登录`);
@@ -1129,6 +1132,7 @@ function App() {
       nextAction?.();
     } catch (reason) {
       if (loginAttemptRef.current !== requestId) return;
+      traceAuth("ui_login_failed",{error:safeError(reason)});
       console.error("[KocotreeSkills] 飞书登录失败", reason);
       if (
         !(reason instanceof SkillApiError) ||
@@ -1147,6 +1151,16 @@ function App() {
         setLoginWaiting(false);
       }
     }
+  }
+
+  async function exportLoginLogs(): Promise<void> {
+    try {const path = await exportDiagnostics(); Toast.success(`诊断已导出到：${path}`);}
+    catch(reason) {traceAuth("export_failed",{error:safeError(reason)});Toast.error("导出失败，请点击复制诊断，并提供本机 logs 文件夹");}
+  }
+
+  async function copyLoginDiagnostics(): Promise<void> {
+    try {await navigator.clipboard.writeText(diagnosticSnapshot()); Toast.success("诊断已复制，可粘贴发给维护者");}
+    catch {Toast.error("复制失败，请从本机 logs 文件夹取出诊断文件");}
   }
 
   function closeLogin(): void {
@@ -2026,6 +2040,9 @@ function App() {
       >
         <div className="login-content">
           <span className="login-mark">飞</span>
+          <small>登录诊断版 D2 · {(import.meta.env.VITE_DIAGNOSTIC_BUILD ?? "local").slice(0, 7)} · 日志自动保存在本机</small>
+          <Button block onClick={() => void exportLoginLogs()}>导出诊断到桌面</Button>
+          <Button block onClick={() => void copyLoginDiagnostics()}>复制诊断（备用）</Button>
           <div><strong>使用飞书继续</strong></div>
           {loginError && (
             <div className="login-error" role="alert">{loginError}</div>
