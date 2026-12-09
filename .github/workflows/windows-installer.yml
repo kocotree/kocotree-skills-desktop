@@ -48,7 +48,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Windows installers
-        run: pnpm tauri build
+        # Manual snapshots are installed directly, not distributed by the updater.
+        run: pnpm tauri build --config src-tauri/tauri.snapshot.conf.json
 
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4
