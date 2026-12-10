@@ -2,7 +2,7 @@
 
 ## 1. 当前目标
 
-当前版本优先完成平台 Skill 的真实安装。桌面客户端负责下载平台版本、校验 ZIP、安全解压并写入私有仓库 `~/.skills-manager/skills/<skillName>`；浏览器开发环境继续使用 Mock 安装。
+当前版本优先完成平台 Skill 的真实安装。桌面客户端负责下载平台版本、校验 ZIP、安全解压并写入私有仓库 `~/.kocotree-skills/skills/<skillName>`；浏览器开发环境继续使用 Mock 安装。
 
 ## 2. 计划表
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | P0 | 安装器环境切换 | 已完成 | 浏览器使用 Mock，Tauri 窗口调用 Rust 安装命令 |
 | P0 | Mock 可安装包 | 已完成 | Mock 下载凭证包含可解压 ZIP，包哈希与实际字节一致 |
-| P0 | 安装包下载 | 已完成 | 支持 HTTP、HTTPS 和 Mock ZIP data URL，限制 50 MB 与 30 秒超时 |
+| P0 | 安装包下载 | 已完成 | 支持 HTTP、HTTPS 和 Mock ZIP data URL，限制 200 MB 与 30 秒超时 |
 | P0 | 包完整性校验 | 已完成 | `packageSha256` 不一致时停止安装，不写入目标目录 |
 | P0 | ZIP 基础安全校验 | 已完成 | 拒绝路径穿越、绝对路径、反斜杠路径、符号链接、重复路径和大小写冲突 |
 | P0 | Skill 结构校验 | 已完成 | 支持根目录或单层外包装目录，要求唯一 `SKILL.md` 且名称一致 |
@@ -30,7 +30,7 @@
 
 ## 3. macOS 与 Windows 连接策略
 
-- Skill 本体统一保存在当前用户目录下的 `.skills-manager/skills/<skillName>`，该目录不被 Agent 自动扫描。
+- Skill 本体统一保存在当前用户目录下的 `.kocotree-skills/skills/<skillName>`，该目录不被 Agent 自动扫描。
 - macOS 和 Linux 使用目录软连接接入 Claude Code 与 Codex。
 - Windows 先尝试目录软连接；权限不足或开发者模式未开启时降级为无需管理员权限的 NTFS Junction。
 - 软连接与 Junction 都不可用（例如部分 UNC、WSL 或非 NTFS 路径）时，创建带管理标记的目录副本。
@@ -61,7 +61,7 @@ Artifact 保留 14 天；过期后需要重新运行 `Windows Installer` 工作�
 在 Windows PowerShell 中执行：
 
 ```powershell
-$skill = Join-Path $env:USERPROFILE ".skills-manager\skills\windows-test"
+$skill = Join-Path $env:USERPROFILE ".kocotree-skills\skills\windows-test"
 New-Item -ItemType Directory -Force $skill
 
 @"
@@ -81,7 +81,7 @@ description: Windows compatibility test
 3. 为同一个 Skill 开启 Claude Code，并确认 `%USERPROFILE%\.claude\skills\windows-test` 已出现。
 4. 关闭并重新启动软件，确认两个 Agent 的连接状态仍然正确。
 5. 分别关闭 Codex 和 Claude Code，确认对应 Agent 目录中的入口消失。
-6. 确认 `%USERPROFILE%\.skills-manager\skills\windows-test\SKILL.md` 始终存在，关闭不得删除私有本体。
+6. 确认 `%USERPROFILE%\.kocotree-skills\skills\windows-test\SKILL.md` 始终存在，关闭不得删除私有本体。
 7. 分别关闭 Claude Code 与 Codex，确认 `%USERPROFILE%\.claude\skills\windows-test` 和 `%USERPROFILE%\.codex\skills\windows-test` 完全不存在。
 
 可以用 PowerShell 查看 Windows 实际采用的连接类型：
@@ -118,8 +118,8 @@ Get-Item "$env:USERPROFILE\.codex\skills\windows-test" |
 
 ### 5.2 创建与更新
 
-- 本地记录没有可信的平台 `skillId` 时，默认创建新的平台 Skill，首个版本为 `1.0.0`。
-- 本地记录能够确认平台来源时，默认发布到对应 Skill；版本号预填为当前平台版本的下一个补丁版本，用户可以在提交前修改。
+- 本地记录没有可信的平台 `skillId` 时，默认创建新的平台 Skill，首个版本为北京时间当天的 `年.月.日-1`。
+- 本地记录能够确认平台来源时，默认发布到对应 Skill；版本号按北京时间日期自动生成，同一天递增末尾序号。
 - 已知平台来源但本地 `skillName` 与平台记录不一致时禁止直接上传，并提示用户选择“创建新 Skill”或修正本地元数据。
 - 本地内容与目标平台版本内容相同时不重复发布，显示“内容没有变化”。
 
@@ -128,14 +128,14 @@ Get-Item "$env:USERPROFILE\.codex\skills\windows-test" |
 - 桌面端通过 Tauri/Rust 从本地 Skill 的真实本体目录生成临时 ZIP；网络接口继续复用现有创建 Skill 和发布版本的 multipart ZIP 契约。
 - 自动打包必须先解析受管软连接，只读取最终 Skill 本体，不把软连接文件本身作为上传内容。
 - 打包时忽略 `.DS_Store`、`__MACOSX` 和 `._*` 等系统元数据，并沿用 ZIP 上传的路径、文件数量、单文件大小、总大小和唯一 `SKILL.md` 校验。
-- 不跟随 Skill 目录内部指向目录外部的软连接；遇到越界路径、循环链接、不可读文件或超过 50 MB 时停止上传并给出具体原因。
+- 不跟随 Skill 目录内部指向目录外部的软连接；遇到越界路径、循环链接、不可读文件或超过 200 MB 时停止上传并给出具体原因。
 - 临时包仅用于本次上传，完成或失败后清理；整个流程不得修改本地 Skill 本体。
 - 服务端仍需重新解析上传包并计算权威哈希，不能信任客户端校验结果。
 
 ### 5.4 验收标准
 
 - 用户可以从任一本地 Skill 卡片发起上传，全程不需要手工打包或选择 ZIP。
-- 未关联平台的本地 Skill 可以创建 `1.0.0`；已关联平台的本地 Skill 可以发布默认的下一补丁版本。
+- 未关联平台的本地 Skill 可以创建当天日期首版；已关联平台的本地 Skill 可以发布当天的下一个日期版本。
 - 同一本体的 Claude/Codex 软连接不会造成重复上传或上传错误目录。
 - 自动打包失败、平台名称冲突、内容未变化和后端上传失败都有明确反馈，且不会修改本地文件。
 

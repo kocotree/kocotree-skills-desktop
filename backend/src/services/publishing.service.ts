@@ -5,6 +5,7 @@ import {
   PublishingPersistenceError,
   publishingRepository,
 } from "../repositories/publishing.repository";
+import { catalogEventService } from "./catalog-event.service";
 import { catalogService } from "./catalog.service";
 import {
   prepareSkillPackage,
@@ -13,11 +14,16 @@ import {
 import { readStoredVersionMetadata } from "./skill-metadata";
 import { computeVersionContentHash } from "./skill-version-hash";
 import { storageService } from "./storage.service";
+import {
+  DATE_SKILL_VERSION_PATTERN,
+  nextDateSkillVersion,
+} from "./skill-version";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export class PublishingError extends Error {
   constructor(
@@ -38,6 +44,7 @@ export type CreateSkillInput = {
   changelog?: string;
   tagIds: string[];
   newTagNames: string[];
+  businessScenarioIds: string[];
   forkedFromSkillId?: string;
   forkedFromVersionId?: string;
   confirmDuplicateDisplayName: boolean;
@@ -64,6 +71,7 @@ export type UpdateSkillMetadataInput = {
   displayDescription?: string;
   tagIds?: string[];
   newTagNames?: string[];
+  businessScenarioIds?: string[];
   confirmDuplicateDisplayName: boolean;
   userId: string;
 };
@@ -178,6 +186,17 @@ function normalizeTags(
     tagIds: normalizedTagIds,
     newTags: [...newTags.values()],
   };
+}
+
+function normalizeBusinessScenarioIds(ids: string[]): string[] {
+  const normalized = [...new Set(ids.map((id) => id.trim()))];
+  if (normalized.some((id) => !UUID_PATTERN.test(id))) {
+    throw new PublishingError(400, "INVALID_REQUEST", "业务场景 ID 无效");
+  }
+  if (normalized.length > 3) {
+    throw new PublishingError(400, "INVALID_REQUEST", "每个 Skill 最多选择 3 个业务场景");
+  }
+  return normalized;
 }
 
 function readIdentity(candidate: {
@@ -304,6 +323,9 @@ function mapPersistenceError(
         "只有 Owner 可以修改展示信息",
       );
     }
+    if (error.code === "BUSINESS_SCENARIO_NOT_FOUND") {
+      throw new PublishingError(400, "INVALID_REQUEST", "选择的业务场景不存在或已归档");
+    }
     throw new PublishingError(
       400,
       "INVALID_REQUEST",
@@ -353,6 +375,40 @@ async function loadPublishedSkill(
 }
 
 export const publishingService = {
+  async resolvePublishTarget(skillName: string, userId: string) {
+    const normalizedName = skillName.trim().toLocaleLowerCase();
+    if (
+      !SKILL_NAME_PATTERN.test(normalizedName) ||
+      normalizedName.length > 64
+    ) {
+      throw new PublishingError(
+        400,
+        "INVALID_REQUEST",
+        "Skill 名称格式无效",
+      );
+    }
+
+    const target =
+      await publishingRepository.findPublishTargetBySkillName(
+        normalizedName,
+      );
+    if (!target) {
+      return { state: "NOT_FOUND" as const, skill: null };
+    }
+    if (target.createdBy !== userId) {
+      return { state: "TAKEN_BY_OTHER" as const, skill: null };
+    }
+    if (target.status !== "PUBLISHED" || !target.latestVersionId) {
+      return { state: "UNAVAILABLE" as const, skill: null };
+    }
+
+    const skill = await loadPublishedSkill(
+      target.id,
+      "无法读取云端 Skill 发布目标",
+    );
+    return { state: "OWNED" as const, skill };
+  },
+
   async createSkill(input: CreateSkillInput) {
     const displayName = validateText(
       input.displayName,
@@ -368,6 +424,7 @@ export const publishingService = {
       ? validateText(input.changelog, "更新说明", 2_000)
       : "首次发布";
     const tags = normalizeTags(input.tagIds, input.newTagNames);
+    const businessScenarioIds = normalizeBusinessScenarioIds(input.businessScenarioIds);
     const prepared = await prepareSkillPackage(input.file);
     await ensureSkillNameAvailable(prepared.skillName);
     await ensureDisplayNameConfirmed(
@@ -404,6 +461,7 @@ export const publishingService = {
 
     const skillId = randomUUID();
     const versionId = randomUUID();
+    const version = nextDateSkillVersion([]);
     const contentHash = getContentHash(prepared);
     const objectKey = `skills/${prepared.skillName}/${versionId}/package.zip`;
     const uploaded = await storageService.putObject(
@@ -419,9 +477,11 @@ export const publishingService = {
         readmeTitle: displayName,
         tagIds: tags.tagIds,
         newTags: tags.newTags,
+        businessScenarioIds,
+        assignedBy: input.userId,
         version: {
           id: versionId,
-          version: "1.0.0",
+          version,
           ossBucket: config.ossBucket,
           ossObjectKey: uploaded.objectKey,
           ossEtag: uploaded.etag,
@@ -443,6 +503,7 @@ export const publishingService = {
       await deleteUploadedObject(objectKey);
       mapPersistenceError(error, "CREATE");
     }
+    catalogEventService.publish("skill.created", skillId);
     return loadPublishedSkill(skillId);
   },
 
@@ -458,7 +519,8 @@ export const publishingService = {
       input.displayName === undefined &&
       input.displayDescription === undefined &&
       input.tagIds === undefined &&
-      input.newTagNames === undefined
+      input.newTagNames === undefined &&
+      input.businessScenarioIds === undefined
     ) {
       throw new PublishingError(
         400,
@@ -488,6 +550,10 @@ export const publishingService = {
           input.newTagNames || [],
         )
       : undefined;
+    const businessScenarioIds =
+      input.businessScenarioIds === undefined
+        ? undefined
+        : normalizeBusinessScenarioIds(input.businessScenarioIds);
 
     const skill =
       await publishingRepository.getSkillForMetadataUpdate(
@@ -523,10 +589,13 @@ export const publishingService = {
         displayDescription,
         tagIds: tags?.tagIds,
         newTags: tags?.newTags,
+        businessScenarioIds,
+        assignedBy: input.userId,
       });
     } catch (error) {
       mapPersistenceError(error, "UPDATE");
     }
+    catalogEventService.publish("skill.updated", input.skillId);
     return loadPublishedSkill(
       input.skillId,
       "展示信息已更新，但无法读取最新 Skill 信息",
@@ -549,11 +618,11 @@ export const publishingService = {
       );
     }
     const version = input.version.trim();
-    if (!SEMVER_PATTERN.test(version)) {
+    if (!DATE_SKILL_VERSION_PATTERN.test(version)) {
       throw new PublishingError(
         400,
         "INVALID_SEMVER",
-        "版本号必须使用 SemVer",
+        "版本号必须使用日期格式，例如 2026.8.5-1",
       );
     }
     const changelog = validateText(
@@ -608,6 +677,17 @@ export const publishingService = {
         409,
         "VERSION_CONFLICT",
         "发布期间已经出现新版本，请刷新后重试",
+      );
+    }
+    const expectedVersion = nextDateSkillVersion(
+      skill.versions.map((item) => item.version),
+    );
+    if (version !== expectedVersion) {
+      throw new PublishingError(
+        409,
+        "VERSION_CONFLICT",
+        "版本号已变化，请刷新后重试",
+        { expectedVersion },
       );
     }
     if (skill.versions.some((item) => item.version === version)) {
@@ -711,6 +791,7 @@ export const publishingService = {
       await deleteUploadedObject(objectKey);
       mapPersistenceError(error, "PUBLISH");
     }
+    catalogEventService.publish("skill.updated", input.skillId);
     return loadPublishedSkill(input.skillId);
   },
 };

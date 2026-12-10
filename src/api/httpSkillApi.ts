@@ -1,4 +1,6 @@
+import { HttpDepartmentPacksApi } from "./httpDepartmentPacksApi";
 import type {
+  CatalogEventListener,
   CreateSkillDto,
   InstallationEventDto,
   ListMySkillsQuery,
@@ -11,6 +13,7 @@ import type {
   SignInOptions,
   UpdateSkillMetadataDto,
 } from "./contracts";
+import { CatalogEventStream } from "./catalogEventStream";
 import { DesktopAuthApi } from "./desktopAuthApi";
 import { HttpCatalogApi } from "./httpCatalogApi";
 import { AuthenticatedHttpClient } from "./httpClient";
@@ -31,11 +34,23 @@ export class HttpSkillApi implements SkillApi {
       window.dispatchEvent(new Event(AUTH_INVALIDATED_EVENT));
     },
   );
+  readonly departmentPacks = new HttpDepartmentPacksApi(this.http);
   private readonly catalog = new HttpCatalogApi(this.http);
   private readonly installation = new HttpInstallationApi(this.http);
   private readonly mySkills = new HttpMySkillsApi(this.http);
   private readonly notifications = new HttpNotificationApi(this.http);
   private readonly publishing = new HttpPublishingApi(this.http);
+  private readonly catalogEvents = new CatalogEventStream(
+    () => this.auth.getAccessToken(),
+    () => {
+      this.auth.invalidateSession();
+      window.dispatchEvent(new Event(AUTH_INVALIDATED_EVENT));
+    },
+  );
+
+  subscribeCatalogEvents(listener: CatalogEventListener) {
+    return this.catalogEvents.subscribe(listener);
+  }
 
   listTags(query?: string) {
     return this.catalog.listTags(query);
@@ -45,8 +60,20 @@ export class HttpSkillApi implements SkillApi {
     return this.catalog.listSkills(query);
   }
 
+  listPublishedSkillDepartments() {
+    return this.catalog.listPublishedSkillDepartments();
+  }
+
+  listBusinessScenarios() {
+    return this.catalog.listBusinessScenarios();
+  }
+
   listMySkills(query: ListMySkillsQuery) {
     return this.mySkills.listMySkills(query);
+  }
+
+  resolvePublishTarget(skillName: string) {
+    return this.mySkills.resolvePublishTarget(skillName);
   }
 
   getSkill(skillId: string) {
@@ -93,6 +120,14 @@ export class HttpSkillApi implements SkillApi {
     return this.publishing.createSkill(input);
   }
 
+  translateSkillMetadata(input: {
+    skillName: string;
+    skillDescription: string;
+  }) {
+    return this.publishing.translateSkillMetadata(input);
+  }
+  suggestBusinessScenarios(content: string) { return this.publishing.suggestBusinessScenarios(content); }
+
   publishSkillVersion(skillId: string, input: PublishSkillVersionDto) {
     return this.publishing.publishSkillVersion(skillId, input);
   }
@@ -103,6 +138,10 @@ export class HttpSkillApi implements SkillApi {
 
   deleteSkill(skillId: string) {
     return this.mySkills.deleteSkill(skillId);
+  }
+
+  deleteSkillVersion(skillId: string, versionId: string) {
+    return this.mySkills.deleteSkillVersion(skillId, versionId);
   }
 
   listNotifications(query: ListNotificationsQuery = {}) {

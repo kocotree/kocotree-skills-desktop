@@ -1,19 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   SkillApiError,
+  type AdoptLocalSkillInput,
   type AgentInstallationStatus,
   type LocalInstallRequest,
   type LocalInstallResult,
   type LocalSkillRecord,
   type LocalSkillService,
+  type RecordLocalSkillPublicationInput,
+  type RemoveLocalSkillEntriesInput,
   type RemoveLocalSkillInput,
   type SetLocalSkillEnabledInput,
+  type SyncLocalSkillMetadataInput,
 } from "./contracts";
 
 interface InstallSkillCommandResult {
   installedPath: string;
   replacedSkillName: string | null;
   backupPath: string | null;
+  enabledAgents: Array<"claude" | "codex">;
+  notices: string[];
 }
 
 interface InstallSkillCommandError {
@@ -80,6 +86,7 @@ export class TauriInstaller implements LocalSkillService {
           version: input.version.version,
           skillName: input.version.skillName,
           displayName: input.skill.displayName,
+          displayDescription: input.skill.displayDescription,
           contentHash: input.version.contentHash,
           installedAt,
           downloadUrl: input.ticket.url,
@@ -99,6 +106,8 @@ export class TauriInstaller implements LocalSkillService {
           version: input.version.version,
           skillName: input.version.skillName,
           displayName: input.skill.displayName,
+          displayDescription: input.skill.displayDescription,
+          skillDescription: input.skill.skillDescription,
           installPath: result.installedPath,
           contentHash: input.version.contentHash,
           installedAt,
@@ -106,10 +115,12 @@ export class TauriInstaller implements LocalSkillService {
           location: "MANAGER",
           entryKind: "DIRECTORY",
           resolvedPath: result.installedPath,
+          assignedAgents: result.enabledAgents,
         },
         replacedSkillName: result.replacedSkillName,
         backupPath: result.backupPath,
-        notices: [],
+        enabledAgents: result.enabledAgents,
+        notices: result.notices,
       };
     } catch (reason) {
       const commandError = parseCommandError(reason);
@@ -135,6 +146,96 @@ export class TauriInstaller implements LocalSkillService {
       throw new SkillApiError(
         commandError?.code ?? "LOCAL_SKILL_SCAN_FAILED",
         commandError?.message ?? "本地 Skill 扫描失败",
+        commandError?.details,
+      );
+    }
+  }
+
+  /** 读取拖入的 ZIP，或将本地 Skill 文件夹打包为可复用上传流程的 ZIP。 */
+  async packageSkill(sourcePath: string, skillName: string): Promise<File> {
+    try {
+      const bytes = await invoke<ArrayBuffer>("package_local_skill", {
+        sourcePath,
+      });
+      return new File([bytes], `${skillName}.zip`, {
+        type: "application/zip",
+      });
+    } catch (reason) {
+      const commandError = parseCommandError(reason);
+      throw new SkillApiError(
+        commandError?.code ?? "LOCAL_SKILL_PACKAGE_FAILED",
+        commandError?.message ?? "本地 Skill 来源读取失败",
+        commandError?.details,
+      );
+    }
+  }
+
+  /** 发布成功后将云端身份和最新内容哈希写回本地 Skill。 */
+  async recordPublication(
+    input: RecordLocalSkillPublicationInput,
+  ): Promise<void> {
+    try {
+      await invoke("record_local_skill_publication", { input });
+    } catch (reason) {
+      const commandError = parseCommandError(reason);
+      throw new SkillApiError(
+        commandError?.code ?? "LOCAL_SKILL_METADATA_WRITE_FAILED",
+        commandError?.message ?? "无法保存 Skill 云端关联",
+        commandError?.details,
+      );
+    }
+  }
+
+  /** 云端展示信息变更后同步更新本机保存的 Skill 关联元数据。 */
+  async syncMetadata(
+    input: SyncLocalSkillMetadataInput,
+  ): Promise<LocalSkillRecord[]> {
+    try {
+      return await invoke<LocalSkillRecord[]>(
+        "sync_local_skill_metadata",
+        { input },
+      );
+    } catch (reason) {
+      const commandError = parseCommandError(reason);
+      throw new SkillApiError(
+        commandError?.code ?? "LOCAL_SKILL_METADATA_SYNC_FAILED",
+        commandError?.message ?? "无法同步本地 Skill 展示信息",
+        commandError?.details,
+      );
+    }
+  }
+
+  /** 云端 Skill 永久删除后解除本机保存的发布关联，并返回最新扫描结果。 */
+  async clearPublication(skillId: string): Promise<LocalSkillRecord[]> {
+    try {
+      return await invoke<LocalSkillRecord[]>(
+        "clear_local_skill_publication",
+        { skillId },
+      );
+    } catch (reason) {
+      const commandError = parseCommandError(reason);
+      throw new SkillApiError(
+        commandError?.code ?? "LOCAL_SKILL_METADATA_CLEAR_FAILED",
+        commandError?.message ?? "无法清除本地 Skill 云端关联",
+        commandError?.details,
+      );
+    }
+  }
+
+  /** 将 Agent 目录中的独立实体 Skill 安全迁移到 Kocotree 私有仓库。 */
+  async adoptSkill(
+    input: AdoptLocalSkillInput,
+  ): Promise<LocalSkillRecord[]> {
+    try {
+      return await invoke<LocalSkillRecord[]>(
+        "adopt_local_skill",
+        { input },
+      );
+    } catch (reason) {
+      const commandError = parseCommandError(reason);
+      throw new SkillApiError(
+        commandError?.code ?? "LOCAL_SKILL_ADOPTION_FAILED",
+        commandError?.message ?? "无法将这个技能设为可管理",
         commandError?.details,
       );
     }
@@ -169,6 +270,24 @@ export class TauriInstaller implements LocalSkillService {
       throw new SkillApiError(
         commandError?.code ?? "LOCAL_UNINSTALL_FAILED",
         commandError?.message ?? "本地 Skill 卸载失败",
+        commandError?.details,
+      );
+    }
+  }
+
+  async removeEntries(
+    input: RemoveLocalSkillEntriesInput,
+  ): Promise<LocalSkillRecord[]> {
+    try {
+      return await invoke<LocalSkillRecord[]>(
+        "remove_local_skill_entries",
+        { input },
+      );
+    } catch (reason) {
+      const commandError = parseCommandError(reason);
+      throw new SkillApiError(
+        commandError?.code ?? "LOCAL_ENTRY_DELETE_FAILED",
+        commandError?.message ?? "将本地 Skill 文件移到回收站失败",
         commandError?.details,
       );
     }

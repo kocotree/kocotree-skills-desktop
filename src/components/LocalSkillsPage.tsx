@@ -3,7 +3,10 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   canControlLocalSkill,
   filterLocalSkillGroups,
+  getExternalCodexLegacyLink,
+  getLocalSkillActivationSourceRecord,
   getLocalSkillActivationState,
+  getLocalSkillLocation,
   getLocalSkillSourceRecord,
   groupLocalSkills,
   SkillApiError,
@@ -16,6 +19,7 @@ import {
   type SetLocalSkillEnabledInput,
 } from "../api";
 import { AppIcon } from "./AppIcon";
+import { CloudSyncButton } from "./CloudSyncButton";
 import { Button, Modal, Spin, Toast } from "./ui";
 
 const SOURCE_DETAILS: Record<
@@ -29,13 +33,13 @@ const SOURCE_DETAILS: Record<
 > = {
   claude: {
     title: "Claude Code Skills",
-    description: "读取用户目录/.claude/skills；关闭后会删除生效入口和对应卡片",
+    description: "查看 Claude Code 中已启用的 Skill。关闭后，该 Skill 将不再出现在此页面，但本地文件仍会保留。",
     emptyTitle: "Claude Code 还没有管理 Skill",
     emptyHint: "点击“添加 Skill”从私有 Skill 仓库中选择",
   },
   codex: {
     title: "Codex Skills",
-    description: "读取用户目录/.codex/skills；关闭后会删除生效入口和对应卡片",
+    description: "查看 Codex 中已启用的 Skill。关闭后只会停用，不会删除或移动本地文件。",
     emptyTitle: "Codex 还没有管理 Skill",
     emptyHint: "点击“添加 Skill”从私有 Skill 仓库中选择",
   },
@@ -55,7 +59,7 @@ const AGENT_DETAILS: Record<
 const STATUS_LABELS: Record<LocalSkillStatus, string> = {
   PLATFORM_INSTALLED: "平台安装",
   PLATFORM_MODIFIED: "本地已修改",
-  PLATFORM_MATCHED: "已匹配平台",
+  PLATFORM_MATCHED: "本地 Skill",
   LOCAL_UNKNOWN: "本地 Skill",
   MISSING: "目录缺失",
 };
@@ -64,7 +68,7 @@ const ACTIVATION_LABELS: Record<LocalSkillActivationState, string> = {
   enabled: "已开启",
   disabled: "已关闭",
   legacy: "旧连接",
-  unmanaged: "独立安装",
+  unmanaged: "不可控制",
 };
 
 function activationDescription(
@@ -76,10 +80,25 @@ function activationDescription(
     return "Skill 是独立安装目录或指向其他位置的链接，为避免数据丢失不能通过开关关闭";
   }
   if (state === "legacy") {
-    return "检测到旧版共享目录连接；点击后迁移到私有 Skill 本体";
+    return "检测到旧版共享连接；点击后切换为管理器维护的入口";
   }
-  if (!canControlLocalSkill(group)) {
-    return "该 Skill 不在可控制的私有仓库中";
+  if (group.externalRecord && !getLocalSkillSourceRecord(group)) {
+    return state === "enabled"
+      ? `关闭后只移除 ${AGENT_DETAILS[agent].label} 的生效入口，不会修改外部 Skill 本体`
+      : `开启后为 ${AGENT_DETAILS[agent].label} 创建生效入口，不会修改外部 Skill 本体`;
+  }
+  if (!canControlLocalSkill(group, agent)) {
+    return `这是 ${AGENT_DETAILS[agent].label} 中独立安装的技能；设为可管理后即可安全开启或关闭`;
+  }
+  if (group.workspaceRecord && !group.managerRecord && agent === "codex") {
+    const hasLegacyLink = Boolean(getExternalCodexLegacyLink(group));
+    return state === "enabled"
+      ? hasLegacyLink
+        ? "关闭后同时停用 .agents 本体路径和旧 Codex 软连接路径，不移动 Skill 本体"
+        : "关闭后通过 Codex 原生配置停用，Skill 本体仍保留在 .agents/skills"
+      : hasLegacyLink
+        ? "开启后撤销两个路径的受管禁用配置；右侧按钮可单独清理旧软连接"
+        : "开启后移除本软件写入的 Codex 禁用配置；新任务或重启后刷新";
   }
   return state === "enabled"
     ? `关闭后会移除扫描入口；已运行的 ${AGENT_DETAILS[agent].label} 会话需新建任务或重启后刷新`
@@ -110,6 +129,11 @@ export function LocalSkillsPage({
   error,
   onRefresh,
   onSetEnabled,
+  onAdopt,
+  deletingRecordId,
+  onDelete,
+  syncingRecordId,
+  onSyncToCloud,
 }: {
   filter: LocalSkillFilter;
   skills: LocalSkillRecord[];
@@ -118,6 +142,11 @@ export function LocalSkillsPage({
   error: string;
   onRefresh: () => void;
   onSetEnabled: (input: SetLocalSkillEnabledInput) => Promise<void>;
+  onAdopt: (record: LocalSkillRecord) => void;
+  deletingRecordId: string | null;
+  onDelete: (records: LocalSkillRecord[]) => void;
+  syncingRecordId: string | null;
+  onSyncToCloud: (record: LocalSkillRecord) => void;
 }) {
   const [pendingControl, setPendingControl] = useState("");
   const [query, setQuery] = useState("");
@@ -137,10 +166,10 @@ export function LocalSkillsPage({
   );
   const normalizedAddQuery = addQuery.trim().toLocaleLowerCase();
   const availableGroups = groups.filter((group) => {
-    const record = getLocalSkillSourceRecord(group);
+    const record = getLocalSkillActivationSourceRecord(group);
     if (
       !record
-      || !canControlLocalSkill(group)
+      || !canControlLocalSkill(group, filter)
       || occupiedSkillNames.has(record.skillName)
       || getLocalSkillActivationState(group, filter) !== "disabled"
     ) {
@@ -156,11 +185,11 @@ export function LocalSkillsPage({
   }, [filter]);
 
   async function toggleSkill(group: LocalSkillGroup): Promise<void> {
-    const sourceRecord = getLocalSkillSourceRecord(group);
+    const sourceRecord = getLocalSkillActivationSourceRecord(group);
     const state = getLocalSkillActivationState(group, filter);
     if (
       !sourceRecord
-      || !canControlLocalSkill(group)
+      || !canControlLocalSkill(group, filter)
       || !["enabled", "disabled", "legacy"].includes(state)
     ) {
       return;
@@ -261,19 +290,69 @@ export function LocalSkillsPage({
           <section className="my-skills-list local-skills-list agent-skills-list">
           {visibleGroups.map((group) => {
             const record = group.primaryRecord;
+            const description = record.displayDescription
+              || record.skillDescription;
             const state = getLocalSkillActivationState(group, filter);
             const controlKey = `${group.id}:${filter}`;
             const pending = pendingControl === controlKey;
-            const interactive = agentInstalled
-              && canControlLocalSkill(group)
+            const legacyCodexLink = getExternalCodexLegacyLink(group);
+            const agentRecord = group.agentRecords[filter] ?? record;
+            const syncRecord = getLocalSkillSourceRecord(group) ?? agentRecord;
+            const deleting = agentRecord.id === deletingRecordId;
+            const controlSupported = canControlLocalSkill(group, filter)
               && ["enabled", "disabled", "legacy"].includes(state);
-            const statusLabel = record.entryKind !== "DIRECTORY"
-              ? "受管入口"
-              : record.status === "LOCAL_UNKNOWN"
-                ? null
-                : STATUS_LABELS[record.status];
+            const adoptable = !controlSupported
+              && getLocalSkillLocation(agentRecord) === (
+                filter === "claude" ? "CLAUDE" : "CODEX"
+              )
+              && agentRecord.entryKind === "DIRECTORY";
+            const statusLabel = getLocalSkillLocation(record) === "EXTERNAL"
+              ? "外部 Skill"
+              : legacyCodexLink && filter === "codex"
+              ? "旧 Codex 连接"
+              : record.entryKind !== "DIRECTORY"
+              ? record.status === "LOCAL_UNKNOWN"
+                ? "本地连接"
+                : "受管入口"
+              : STATUS_LABELS[record.status];
             return (
               <article className="my-skill-card local compact-local-skill-card" key={group.id}>
+                <div
+                  className={`local-skill-hover-actions${deleting ? " is-visible" : ""}`}
+                  role="group"
+                  aria-label={`${record.displayName} 文件操作`}
+                >
+                  <Button
+                    className="local-skill-icon-action"
+                    size="small"
+                    type="tertiary"
+                    theme="borderless"
+                    icon={<AppIcon name="folder" size={16} />}
+                    tooltip={getLocalSkillSourceRecord(group)
+                      ? "打开 Skill 位置"
+                      : "在目录中显示"}
+                    aria-label={`${getLocalSkillSourceRecord(group)
+                      ? "打开"
+                      : "在目录中显示"} ${record.displayName}`}
+                    onClick={() => void revealLocalSkill(record)}
+                  />
+                  <Button
+                    className="local-skill-icon-action"
+                    size="small"
+                    type="danger"
+                    theme="borderless"
+                    icon={<AppIcon name="trash" size={16} />}
+                    tooltip={legacyCodexLink && agentRecord.id === legacyCodexLink.id
+                      ? "清理旧 Codex 软连接"
+                      : "移到回收站"}
+                    aria-label={legacyCodexLink && agentRecord.id === legacyCodexLink.id
+                      ? `清理 ${record.displayName} 的旧 Codex 软连接`
+                      : `将 ${record.displayName} 移到回收站`}
+                    loading={deleting}
+                    disabled={deletingRecordId !== null}
+                    onClick={() => onDelete([agentRecord])}
+                  />
+                </div>
                 <button
                   className="my-skill-card-open"
                   type="button"
@@ -282,7 +361,11 @@ export function LocalSkillsPage({
                   <span className="my-skill-card-heading">
                     <span className="my-skill-main">
                       <strong>{record.displayName}</strong>
-                      <code>{record.skillName}</code>
+                      {description && (
+                        <small title={description}>
+                          {description}
+                        </small>
+                      )}
                     </span>
                   </span>
                 </button>
@@ -317,32 +400,48 @@ export function LocalSkillsPage({
                           />
                           {AGENT_DETAILS[filter].label}
                         </span>
-                        <button
-                          className={`skill-agent-toggle state-${state}`}
-                          type="button"
-                          role="switch"
-                          aria-checked={state === "enabled"}
-                          aria-label={`${AGENT_DETAILS[filter].label}：${ACTIVATION_LABELS[state]}`}
-                          disabled={!interactive || Boolean(pendingControl)}
-                          onClick={() => void toggleSkill(group)}
-                        >
-                          <span className="skill-agent-toggle-track">
-                            <span className="skill-agent-toggle-knob" />
-                          </span>
-                          <span className="skill-agent-state">
-                            {pending ? "处理中" : ACTIVATION_LABELS[state]}
-                          </span>
-                        </button>
+                        {controlSupported && (
+                          <button
+                            className={`skill-agent-toggle state-${state}`}
+                            type="button"
+                            role="switch"
+                            aria-checked={state === "enabled"}
+                            aria-label={`${AGENT_DETAILS[filter].label}：${ACTIVATION_LABELS[state]}`}
+                            disabled={!agentInstalled || Boolean(pendingControl)}
+                            onClick={() => void toggleSkill(group)}
+                          >
+                            <span className="skill-agent-toggle-track">
+                              <span className="skill-agent-toggle-knob" />
+                            </span>
+                            <span className="skill-agent-state">
+                              {pending ? "处理中" : ACTIVATION_LABELS[state]}
+                            </span>
+                          </button>
+                        )}
+                        {adoptable && (
+                          <Button
+                            className="skill-agent-adopt-button"
+                            size="small"
+                            type="tertiary"
+                            tooltip="之后可以随时开启或关闭"
+                            disabled={
+                              Boolean(pendingControl)
+                              || deletingRecordId !== null
+                              || syncingRecordId !== null
+                            }
+                            onClick={() => onAdopt(agentRecord)}
+                          >
+                            设为可管理
+                          </Button>
+                        )}
                       </div>
                     </div>
-                    <Button
-                      size="small"
-                      onClick={() => void revealLocalSkill(record)}
-                    >
-                      {getLocalSkillSourceRecord(group)
-                        ? "打开 Skill 位置"
-                        : "在目录中显示"}
-                    </Button>
+                    <CloudSyncButton
+                      record={syncRecord}
+                      loading={syncingRecordId === syncRecord.id}
+                      disabled={syncingRecordId !== null}
+                      onSync={onSyncToCloud}
+                    />
                   </div>
                 </div>
               </article>
@@ -382,7 +481,7 @@ export function LocalSkillsPage({
         closeOnEsc={!pendingControl}
         footer={
           <div className="local-skill-add-footer">
-            <span>还有 {availableGroups.length} 个私有 Skill 可开启</span>
+            <span>还有 {availableGroups.length} 个 Skill 可开启</span>
             <Button onClick={closeAddModal} disabled={Boolean(pendingControl)}>
               完成
             </Button>
@@ -392,19 +491,19 @@ export function LocalSkillsPage({
         <div className="local-skill-add-content">
           <p>
             开启后会在该 Agent 的扫描目录创建生效入口；关闭后入口会被完全移除，
-            Skill 本体仍保留在用户目录/.skills-manager/skills。
+            Skill 本体仍保留在原来的管理器仓库或用户目录/.agents/skills。
           </p>
           <input
             className="local-skill-add-search"
             type="search"
             value={addQuery}
             placeholder="搜索 Skill 名称"
-            aria-label="搜索私有 Skill 仓库"
+            aria-label="搜索可开启的 Skill"
             onChange={(event) => setAddQuery(event.target.value)}
           />
           <div className="local-skill-add-list">
             {availableGroups.map((group) => {
-              const record = getLocalSkillSourceRecord(group)!;
+              const record = getLocalSkillActivationSourceRecord(group)!;
               const controlKey = `${group.id}:${filter}`;
               return (
                 <article className="local-skill-add-item" key={group.id}>
@@ -433,7 +532,7 @@ export function LocalSkillsPage({
                 <span>
                   {normalizedAddQuery
                     ? "换一个名称继续搜索"
-                    : "私有仓库中的 Skill 已全部开启或被同名项占用"}
+                    : "可用的 Skill 已全部开启或被同名项占用"}
                 </span>
               </div>
             )}

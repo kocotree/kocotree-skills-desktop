@@ -4,6 +4,183 @@
  */
 
 export interface paths {
+    "/api/department-packs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** get 部门包 */
+        get: {
+            parameters: {
+                query?: {
+                    department?: string;
+                    q?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 成功 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: number;
+                            msg: string;
+                            data: components["schemas"]["DepartmentPack"][];
+                        };
+                    };
+                };
+                default: components["responses"]["ErrorResponse"];
+            };
+        };
+        put?: never;
+        /** post 部门包 */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CreateDepartmentPackInput"];
+                };
+            };
+            responses: {
+                /** @description 成功 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: number;
+                            msg: string;
+                            data: components["schemas"]["DepartmentPack"];
+                        };
+                    };
+                };
+                default: components["responses"]["ErrorResponse"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/department-packs/{packId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                packId: string;
+            };
+            cookie?: never;
+        };
+        /** get 部门包 */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    packId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 成功 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: number;
+                            msg: string;
+                            data: components["schemas"]["DepartmentPack"];
+                        };
+                    };
+                };
+                default: components["responses"]["ErrorResponse"];
+            };
+        };
+        put?: never;
+        post?: never;
+        /** delete 部门包 */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    packId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 成功 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: number;
+                            msg: string;
+                            data: components["schemas"]["DepartmentPackDeleteResult"];
+                        };
+                    };
+                };
+                default: components["responses"]["ErrorResponse"];
+            };
+        };
+        options?: never;
+        head?: never;
+        /** patch 部门包 */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    packId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateDepartmentPackInput"];
+                };
+            };
+            responses: {
+                /** @description 成功 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: number;
+                            msg: string;
+                            data: components["schemas"]["DepartmentPack"];
+                        };
+                    };
+                };
+                409: components["responses"]["ErrorResponse"];
+                default: components["responses"]["ErrorResponse"];
+            };
+        };
+        trace?: never;
+    };
     "/api/users/me": {
         parameters: {
             query?: never;
@@ -38,6 +215,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/me/skills/publish-target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按 Skill 名称解析当前用户可发布的云端目标 */
+        get: operations["resolvePublishTarget"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tags": {
         parameters: {
             query?: never;
@@ -49,6 +243,40 @@ export interface paths {
         get: operations["listTags"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/business-scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取业务场景列表 */
+        get: operations["listBusinessScenarios"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-metadata/translations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将 Skill 名称和描述转换为中文展示信息 */
+        post: operations["translateSkillMetadata"];
         delete?: never;
         options?: never;
         head?: never;
@@ -67,6 +295,23 @@ export interface paths {
         put?: never;
         /** 创建 Skill */
         post: operations["createSkill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/departments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取已发布 Skill 的发布部门 */
+        get: operations["listPublishedSkillDepartments"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -124,7 +369,11 @@ export interface paths {
         get: operations["getSkillVersion"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * 永久删除当前用户拥有的 Skill 版本
+         * @description 至少保留一个版本；删除当前版本后，剩余的最新版本会成为当前版本。
+         */
+        delete: operations["deleteSkillVersion"];
         options?: never;
         head?: never;
         patch?: never;
@@ -287,6 +536,38 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DepartmentPackDeleteResult: Record<string, never>;
+        CreateDepartmentPackInput: {
+            name: string;
+            /** @default  */
+            description: string;
+            skillIds: string[];
+        };
+        UpdateDepartmentPackInput: components["schemas"]["CreateDepartmentPackInput"] & {
+            expectedRevision: number;
+        };
+        DepartmentPackSkillItem: components["schemas"]["SkillSummary"] & {
+            slug: string;
+            departmentName: string;
+        };
+        DepartmentPack: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            departmentName: string;
+            departmentPath: string[];
+            revision: number;
+            description: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            updatedBy: {
+                id: string;
+                name: string;
+            } | null;
+            skills: components["schemas"]["DepartmentPackSkillItem"][];
+        };
         ErrorResponse: {
             code: components["schemas"]["ErrorHttpStatus"];
             data: components["schemas"]["ErrorData"];
@@ -297,7 +578,7 @@ export interface components {
          * @description 与 HTTP 响应状态码一致。
          * @enum {integer}
          */
-        ErrorHttpStatus: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 500;
+        ErrorHttpStatus: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 500 | 502 | 503 | 504;
         /** @description 业务错误码与结构化错误详情。 */
         ErrorData: {
             errorCode: components["schemas"]["BusinessErrorCode"];
@@ -305,7 +586,7 @@ export interface components {
             [key: string]: unknown;
         };
         /** @enum {string} */
-        BusinessErrorCode: "CONTENT_UNCHANGED" | "DISPLAY_NAME_CONFIRMATION_REQUIRED" | "DUPLICATE_SKILL_NAME" | "FILE_NOT_FOUND" | "FILE_PREVIEW_UNAVAILABLE" | "FORBIDDEN" | "INSTALLATION_UNAVAILABLE" | "INVALID_REQUEST" | "INVALID_SEMVER" | "INVALID_SKILL_PACKAGE" | "OWNER_REQUIRED" | "PACKAGE_HASH_MISMATCH" | "PACKAGE_TOO_LARGE" | "SKILL_NAME_MISMATCH" | "SKILL_NOT_FOUND" | "SKILL_UNAVAILABLE" | "UNAUTHENTICATED" | "USER_DISABLED" | "VERSION_ALREADY_EXISTS" | "VERSION_CONFLICT" | "VERSION_NOT_FOUND" | "VERSION_NOT_GREATER";
+        BusinessErrorCode: "CONTENT_UNCHANGED" | "DISPLAY_NAME_CONFIRMATION_REQUIRED" | "DUPLICATE_SKILL_NAME" | "FILE_NOT_FOUND" | "FILE_PREVIEW_UNAVAILABLE" | "FORBIDDEN" | "INSTALLATION_UNAVAILABLE" | "INVALID_REQUEST" | "INVALID_SEMVER" | "INVALID_SKILL_PACKAGE" | "OWNER_REQUIRED" | "PACKAGE_HASH_MISMATCH" | "PACKAGE_TOO_LARGE" | "INVALID_TRANSLATION_RESPONSE" | "SKILL_NAME_MISMATCH" | "SKILL_NOT_FOUND" | "SKILL_UNAVAILABLE" | "TRANSLATION_PROVIDER_ERROR" | "TRANSLATION_TIMEOUT" | "TRANSLATION_UNAVAILABLE" | "UNAUTHENTICATED" | "USER_DISABLED" | "VERSION_ALREADY_EXISTS" | "VERSION_CONFLICT" | "VERSION_NOT_FOUND" | "VERSION_NOT_GREATER";
         ApiOkMeta: {
             /**
              * @description 与 HTTP 成功状态码一致。
@@ -350,6 +631,11 @@ export interface components {
             id: string;
             name: string;
         };
+        PublishedSkillDepartment: {
+            id: string;
+            name: string;
+            path: string[];
+        };
         DerivedSource: {
             skillId: string;
             skillName: string;
@@ -362,6 +648,7 @@ export interface components {
         SkillVersion: {
             id: string;
             skillId: string;
+            /** @description 北京时间日期版本；同一天发布时末尾序号依次递增，例如 2026.8.5-1、2026.8.5-2。 */
             version: string;
             /** @enum {string} */
             status: "PUBLISHED" | "WITHDRAWN";
@@ -393,6 +680,7 @@ export interface components {
             status: "ACTIVE" | "ARCHIVED" | "NAME_CONFLICT";
             owner: components["schemas"]["User"];
             tags: components["schemas"]["Tag"][];
+            businessScenarios: components["schemas"]["BusinessScenarioRef"][];
             currentVersion: components["schemas"]["SkillVersion"];
             installCount: number;
             derivedFrom: components["schemas"]["DerivedSource"] | null;
@@ -405,6 +693,19 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        BusinessScenarioRef: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            name: string;
+            description: string;
+            sortOrder: number;
+            /** @enum {string} */
+            status: "ACTIVE" | "ARCHIVED";
+        };
+        BusinessScenario: components["schemas"]["BusinessScenarioRef"] & {
+            skillCount: number;
         };
         SkillDetail: components["schemas"]["SkillSummary"] & {
             collaborators: components["schemas"]["User"][];
@@ -433,15 +734,25 @@ export interface components {
             changelog?: string;
             tagIds?: string[];
             newTagNames?: string[];
+            businessScenarioIds?: string[];
             forkedFromSkillId?: string;
             forkedFromVersionId?: string;
             /** @default false */
             confirmDuplicateDisplayName: boolean;
         };
+        TranslateSkillMetadataRequest: {
+            skillName: string;
+            skillDescription: string;
+        };
+        SkillMetadataTranslation: {
+            displayName: string;
+            displayDescription: string;
+        };
         PublishVersionRequest: {
             /** Format: binary */
             file: string;
             baseVersionId: string;
+            /** @description 按北京时间日期生成的版本号；同一天发布时末尾序号递增，例如 2026.8.5-1、2026.8.5-2 */
             version: string;
             changelog: string;
             displayName?: string;
@@ -458,9 +769,10 @@ export interface components {
             displayDescription?: string;
             tagIds?: string[];
             newTagNames?: string[];
+            businessScenarioIds?: string[];
             /** @default false */
             confirmDuplicateDisplayName: boolean;
-        } | unknown | unknown | unknown | unknown;
+        } | unknown | unknown | unknown | unknown | unknown;
         InstallationStatus: {
             skillId: string;
             /** @enum {string} */
@@ -499,6 +811,11 @@ export interface components {
             archivedAt: string | null;
             archiveReason: string | null;
         };
+        PublishTargetResolution: {
+            /** @enum {string} */
+            state: "OWNED" | "NOT_FOUND" | "TAKEN_BY_OTHER" | "UNAVAILABLE";
+            skill: components["schemas"]["SkillDetail"] | null;
+        };
         InstallationEventRequest: {
             /** Format: uuid */
             eventId: string;
@@ -531,6 +848,11 @@ export interface components {
             pageSize: number;
             total: number;
         };
+        SkillVersionDeletionResult: {
+            versionId: string;
+            latestVersionId: string;
+            ossCleaned: boolean;
+        };
         NotificationPage: {
             items: components["schemas"]["Notification"][];
             page: number;
@@ -546,6 +868,15 @@ export interface components {
         };
         TagListResponse: components["schemas"]["ApiOkMeta"] & {
             data: components["schemas"]["Tag"][];
+        };
+        BusinessScenarioListResponse: components["schemas"]["ApiOkMeta"] & {
+            data: components["schemas"]["BusinessScenario"][];
+        };
+        SkillMetadataTranslationResponse: components["schemas"]["ApiOkMeta"] & {
+            data: components["schemas"]["SkillMetadataTranslation"];
+        };
+        PublishedSkillDepartmentListResponse: components["schemas"]["ApiOkMeta"] & {
+            data: components["schemas"]["PublishedSkillDepartment"][];
         };
         SkillDetailResponse: components["schemas"]["ApiOkMeta"] & {
             data: components["schemas"]["SkillDetail"];
@@ -568,6 +899,9 @@ export interface components {
         SkillVersionResponse: components["schemas"]["ApiOkMeta"] & {
             data: components["schemas"]["SkillVersion"];
         };
+        SkillVersionDeletionResponse: components["schemas"]["ApiOkMeta"] & {
+            data: components["schemas"]["SkillVersionDeletionResult"];
+        };
         InstallationStatusResponse: components["schemas"]["ApiOkMeta"] & {
             data: components["schemas"]["InstallationStatus"];
         };
@@ -576,6 +910,9 @@ export interface components {
         };
         InstallationResolutionResponse: components["schemas"]["ApiOkMeta"] & {
             data: components["schemas"]["InstallationResolution"];
+        };
+        PublishTargetResolutionResponse: components["schemas"]["ApiOkMeta"] & {
+            data: components["schemas"]["PublishTargetResolution"];
         };
         NotificationPageResponse: components["schemas"]["ApiOkMeta"] & {
             data: components["schemas"]["NotificationPage"];
@@ -653,6 +990,29 @@ export interface operations {
             default: components["responses"]["ErrorResponse"];
         };
     };
+    resolvePublishTarget: {
+        parameters: {
+            query: {
+                skillName: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 云端发布目标解析结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishTargetResolutionResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
     listTags: {
         parameters: {
             query?: {
@@ -676,11 +1036,68 @@ export interface operations {
             default: components["responses"]["ErrorResponse"];
         };
     };
+    listBusinessScenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 激活业务场景及已发布 Skill 数量 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BusinessScenarioListResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    translateSkillMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateSkillMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description 中文展示信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillMetadataTranslationResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
     listSkills: {
         parameters: {
             query?: {
                 query?: string;
+                /** @deprecated */
                 tagId?: string;
+                /** @description 多选 Tag ID；重复传参，命中任一 Tag 的 Skill 会被返回 */
+                tagIds?: string[];
+                /** @description 已发布 Skill 部门列表返回的不透明部门标识 */
+                departmentKey?: string;
+                /** @description 兼容单场景筛选；与 businessScenario、businessScenarioIds 互斥 */
+                businessScenarioId?: string;
+                /** @description 多选业务场景，命中任一 ACTIVE 场景；可与 businessScenario=unclassified 组合取并集，与 businessScenarioId 互斥。省略或空数组表示不限定场景 ID。 */
+                businessScenarioIds?: string[];
+                /** @description 特殊业务场景筛选；仅支持未归类，可与 businessScenarioIds 组合取并集 */
+                businessScenario?: "unclassified";
                 sort?: "UPDATED_DESC" | "CREATED_DESC" | "INSTALLS_DESC";
                 page?: components["parameters"]["Page"];
                 pageSize?: components["parameters"]["PageSize"];
@@ -723,6 +1140,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillDetailCreatedResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    listPublishedSkillDepartments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已发布 Skill 的发布部门列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishedSkillDepartmentListResponse"];
                 };
             };
             default: components["responses"]["ErrorResponse"];
@@ -884,6 +1322,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillVersionDetailResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    deleteSkillVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skillId: components["parameters"]["SkillId"];
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill 版本已永久删除 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillVersionDeletionResponse"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

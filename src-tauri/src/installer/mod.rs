@@ -1,7 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -11,18 +11,32 @@ use log::{error, info, warn};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::Builder as TempDirBuilder;
-use zip::ZipArchive;
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
-const MAX_PACKAGE_SIZE: usize = 50 * 1024 * 1024;
-const MAX_FILE_COUNT: usize = 2_000;
-const MAX_UNCOMPRESSED_SIZE: u64 = 200 * 1024 * 1024;
+const MAX_PACKAGE_SIZE: usize = 200 * 1024 * 1024;
+const MAX_FILE_COUNT: usize = 5_000;
+const MAX_UNCOMPRESSED_SIZE: u64 = 500 * 1024 * 1024;
 const MAX_SKILL_MD_SIZE: u64 = 1024 * 1024;
 const INSTALL_METADATA_FILE: &str = ".kocotree-skill.json";
 const MANAGER_STATE_FILE: &str = ".kocotree-skills-desktop.json";
 const MANAGED_COPY_METADATA_FILE: &str = ".kocotree-managed-copy.json";
+const KOCOTREE_SKILLS_DIRECTORY: &str = ".kocotree-skills";
+const LEGACY_KOCOTREE_SKILLS_DIRECTORY: &str = ".skills-manager";
+
+fn kocotree_skills_root(home: &Path) -> PathBuf {
+    home.join(KOCOTREE_SKILLS_DIRECTORY)
+}
 
 fn private_skills_root(home: &Path) -> PathBuf {
-    home.join(".skills-manager").join("skills")
+    kocotree_skills_root(home).join("skills")
+}
+
+fn private_backups_root(home: &Path) -> PathBuf {
+    kocotree_skills_root(home).join("backups")
+}
+
+fn external_skills_manager_root(home: &Path) -> PathBuf {
+    home.join(LEGACY_KOCOTREE_SKILLS_DIRECTORY).join("skills")
 }
 
 fn shared_skills_root(home: &Path) -> PathBuf {
@@ -37,6 +51,7 @@ pub struct InstallSkillInput {
     pub version: String,
     pub skill_name: String,
     pub display_name: String,
+    pub display_description: String,
     pub content_hash: String,
     pub installed_at: String,
     pub download_url: String,
@@ -45,7 +60,7 @@ pub struct InstallSkillInput {
     pub force: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InstalledSkillMetadata {
     schema_version: u8,
@@ -54,8 +69,12 @@ struct InstalledSkillMetadata {
     version: String,
     skill_name: String,
     display_name: String,
+    #[serde(default)]
+    display_description: String,
     content_hash: String,
     installed_at: String,
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,12 +83,15 @@ pub struct InstallSkillResult {
     pub installed_path: String,
     pub replaced_skill_name: Option<String>,
     pub backup_path: Option<String>,
+    pub enabled_agents: Vec<String>,
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentInstallationStatus {
     pub claude: bool,
+    pub codex: bool,
 }
 
 fn command_exists_in_directory(directory: &Path, command: &str) -> bool {
@@ -90,6 +112,56 @@ fn command_exists_on_path(command: &str) -> bool {
         std::env::split_paths(&path)
             .any(|directory| command_exists_in_directory(&directory, command))
     })
+}
+
+#[cfg(any(windows, test))]
+const CODEX_WINDOWS_PACKAGE_NAME: &str = "OpenAI.Codex";
+#[cfg(any(windows, test))]
+const CODEX_WINDOWS_PACKAGE_FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
+
+#[cfg(any(windows, test))]
+fn appx_probe_exit_code_is_installed(exit_code: Option<i32>) -> bool {
+    exit_code == Some(0)
+}
+
+#[cfg(windows)]
+fn windows_codex_app_is_installed() -> bool {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const NOT_INSTALLED_EXIT_CODE: i32 = 3;
+    let package_query = format!(
+        "$package = Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue | \
+        Where-Object {{ $_.PackageFamilyName -eq '{}' }} | Select-Object -First 1; \
+        if ($null -ne $package) {{ exit 0 }}; exit {NOT_INSTALLED_EXIT_CODE}",
+        CODEX_WINDOWS_PACKAGE_NAME, CODEX_WINDOWS_PACKAGE_FAMILY,
+    );
+
+    let status = match Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &package_query,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+    {
+        Ok(status) => status,
+        Err(error) => {
+            warn!("查询 Windows Codex AppX 安装状态失败：{error}");
+            return false;
+        }
+    };
+
+    match status.code() {
+        code if appx_probe_exit_code_is_installed(code) => true,
+        Some(NOT_INSTALLED_EXIT_CODE) => false,
+        _ => {
+            warn!("查询 Windows Codex AppX 安装状态失败：exit_status={status}");
+            false
+        }
+    }
 }
 
 fn nvm_has_command(home: &Path, command: &str) -> bool {
@@ -194,12 +266,76 @@ fn claude_code_is_installed(home: &Path) -> bool {
         .any(|directory| command_exists_in_directory(directory, "claude"))
 }
 
+fn codex_is_installed(home: &Path) -> bool {
+    if command_exists_on_path("codex") || nvm_has_command(home, "codex") {
+        return true;
+    }
+
+    #[cfg(windows)]
+    if windows_codex_app_is_installed() {
+        return true;
+    }
+
+    let directories = vec![
+        home.join(".local").join("bin"),
+        home.join(".npm-global").join("bin"),
+        home.join(".bun").join("bin"),
+        home.join(".local").join("share").join("pnpm"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+    ];
+    if directories
+        .iter()
+        .any(|directory| command_exists_in_directory(directory, "codex"))
+    {
+        return true;
+    }
+
+    #[cfg(target_os = "macos")]
+    if [
+        PathBuf::from("/Applications/Codex.app"),
+        home.join("Applications").join("Codex.app"),
+    ]
+    .iter()
+    .any(|path| path.is_dir())
+    {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        if windows_nvm_has_command("codex") {
+            return true;
+        }
+        let mut candidates = windows_claude_command_directories(home);
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let local_app_data = PathBuf::from(local_app_data);
+            candidates.push(local_app_data.join("Programs").join("Codex"));
+            candidates.push(local_app_data.join("Codex"));
+        }
+        if candidates
+            .iter()
+            .any(|directory| command_exists_in_directory(directory, "codex"))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
 #[tauri::command]
 pub fn get_agent_installation_status() -> AgentInstallationStatus {
-    let claude = dirs::home_dir()
-        .as_deref()
-        .is_some_and(claude_code_is_installed);
-    AgentInstallationStatus { claude }
+    let Some(home) = dirs::home_dir() else {
+        return AgentInstallationStatus {
+            claude: false,
+            codex: false,
+        };
+    };
+    AgentInstallationStatus {
+        claude: claude_code_is_installed(&home),
+        codex: codex_is_installed(&home),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +347,8 @@ pub struct LocalSkillRecord {
     pub version: Option<String>,
     pub skill_name: String,
     pub display_name: String,
+    pub display_description: String,
+    pub skill_description: String,
     pub install_path: String,
     pub content_hash: String,
     pub installed_at: Option<String>,
@@ -232,9 +370,43 @@ pub struct SetLocalSkillEnabledInput {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AdoptLocalSkillInput {
+    pub record_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoveLocalSkillInput {
     pub skill_id: String,
     pub skill_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveLocalSkillEntriesInput {
+    pub record_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordLocalSkillPublicationInput {
+    pub source_path: String,
+    pub skill_id: String,
+    pub version_id: String,
+    pub version: String,
+    pub skill_name: String,
+    pub display_name: String,
+    pub display_description: String,
+    pub content_hash: String,
+    pub synced_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncLocalSkillMetadataInput {
+    pub skill_id: String,
+    pub display_name: String,
+    pub display_description: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -246,6 +418,8 @@ struct LocalSkillManagerState {
     connections: HashMap<String, ManagedConnectionState>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     legacy_sources: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    publications: HashMap<String, InstalledSkillMetadata>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -496,7 +670,7 @@ async fn download_package(download_url: &str) -> Result<Vec<u8>, InstallError> {
         if bytes.len() > MAX_PACKAGE_SIZE {
             return Err(InstallError::new(
                 "PACKAGE_TOO_LARGE",
-                "安装包不能超过 50 MB",
+                "安装包不能超过 200 MB",
             ));
         }
         return Ok(bytes);
@@ -533,7 +707,7 @@ async fn download_package(download_url: &str) -> Result<Vec<u8>, InstallError> {
     {
         return Err(InstallError::new(
             "PACKAGE_TOO_LARGE",
-            "安装包不能超过 50 MB",
+            "安装包不能超过 200 MB",
         ));
     }
     let bytes = response.bytes().await.map_err(|error| {
@@ -542,7 +716,7 @@ async fn download_package(download_url: &str) -> Result<Vec<u8>, InstallError> {
     if bytes.len() > MAX_PACKAGE_SIZE {
         return Err(InstallError::new(
             "PACKAGE_TOO_LARGE",
-            "安装包不能超过 50 MB",
+            "安装包不能超过 200 MB",
         ));
     }
     Ok(bytes.to_vec())
@@ -597,7 +771,7 @@ fn is_symbolic_link(unix_mode: Option<u32>) -> bool {
     unix_mode.is_some_and(|mode| mode & 0o170000 == 0o120000)
 }
 
-fn parse_skill_name(skill_md: &str) -> Result<String, InstallError> {
+fn parse_skill_frontmatter(skill_md: &str) -> Result<serde_yaml::Value, InstallError> {
     let normalized = skill_md.replace("\r\n", "\n");
     let Some(frontmatter) = normalized.strip_prefix("---\n") else {
         return Err(InstallError::new(
@@ -611,13 +785,16 @@ fn parse_skill_name(skill_md: &str) -> Result<String, InstallError> {
             "SKILL.md 缺少合法的 YAML frontmatter",
         ));
     };
-    let yaml: serde_yaml::Value =
-        serde_yaml::from_str(&frontmatter[..end_index]).map_err(|_| {
-            InstallError::new(
-                "INVALID_SKILL_PACKAGE",
-                "SKILL.md 的 YAML frontmatter 无法解析",
-            )
-        })?;
+    serde_yaml::from_str(&frontmatter[..end_index]).map_err(|_| {
+        InstallError::new(
+            "INVALID_SKILL_PACKAGE",
+            "SKILL.md 的 YAML frontmatter 无法解析",
+        )
+    })
+}
+
+fn parse_skill_name(skill_md: &str) -> Result<String, InstallError> {
+    let yaml = parse_skill_frontmatter(skill_md)?;
     yaml.get("name")
         .and_then(serde_yaml::Value::as_str)
         .map(str::trim)
@@ -629,6 +806,19 @@ fn parse_skill_name(skill_md: &str) -> Result<String, InstallError> {
                 "SKILL.md 的 frontmatter 必须包含非空 name",
             )
         })
+}
+
+fn parse_skill_description(skill_md: &str) -> String {
+    parse_skill_frontmatter(skill_md)
+        .ok()
+        .and_then(|yaml| {
+            yaml.get("description")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|description| !description.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
 }
 
 /**
@@ -676,13 +866,13 @@ fn extract_package(
     if regular_file_count > MAX_FILE_COUNT {
         return Err(InstallError::new(
             "PACKAGE_TOO_LARGE",
-            "ZIP 中的普通文件不能超过 2000 个",
+            "ZIP 中的普通文件不能超过 5000 个",
         ));
     }
     if total_declared_size > MAX_UNCOMPRESSED_SIZE {
         return Err(InstallError::new(
             "PACKAGE_TOO_LARGE",
-            "ZIP 解压后的总大小不能超过 200 MB",
+            "ZIP 解压后的总大小不能超过 500 MB",
         ));
     }
     if skill_md_candidates.len() != 1 {
@@ -751,7 +941,7 @@ fn extract_package(
         if total_written_size > MAX_UNCOMPRESSED_SIZE {
             return Err(InstallError::new(
                 "PACKAGE_TOO_LARGE",
-                "ZIP 解压后的总大小不能超过 200 MB",
+                "ZIP 解压后的总大小不能超过 500 MB",
             ));
         }
     }
@@ -869,8 +1059,10 @@ fn install_package_bytes(
         version: input.version.clone(),
         skill_name: input.skill_name.clone(),
         display_name: input.display_name.clone(),
+        display_description: input.display_description.clone(),
         content_hash: input.content_hash.clone(),
         installed_at: input.installed_at.clone(),
+        origin: Some("INSTALLED".to_string()),
     };
     let metadata_bytes = serde_json::to_vec_pretty(&install_metadata).map_err(|error| {
         InstallError::new(
@@ -928,6 +1120,8 @@ fn install_package_bytes(
         installed_path: target.to_string_lossy().into_owned(),
         replaced_skill_name: target_exists.then(|| input.skill_name.clone()),
         backup_path: backup_path.map(|path| path.to_string_lossy().into_owned()),
+        enabled_agents: Vec::new(),
+        notices: Vec::new(),
     })
 }
 
@@ -944,7 +1138,7 @@ pub async fn install_skill(input: InstallSkillInput) -> Result<InstallSkillResul
         "开始安装 Skill：skill_id={}, version_id={}, version={}, skill_name={}",
         input.skill_id, input.version_id, input.version, input.skill_name
     );
-    let result = async {
+    let result: Result<InstallSkillResult, InstallError> = async {
         let package_bytes = download_package(&input.download_url).await?;
         info!(
             "Skill 安装包下载完成：skill_name={}, bytes={}",
@@ -954,11 +1148,50 @@ pub async fn install_skill(input: InstallSkillInput) -> Result<InstallSkillResul
         let home = dirs::home_dir().ok_or_else(|| {
             InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录")
         })?;
-        migrate_shared_skills_to_private_store(&home)?;
-        let manager_root = home.join(".skills-manager");
-        let skills_root = manager_root.join("skills");
-        let backups_root = manager_root.join("backups");
-        install_package_bytes(&input, &package_bytes, &skills_root, &backups_root)
+        let skills_root = private_skills_root(&home);
+        let backups_root = private_backups_root(&home);
+        let mut installed =
+            install_package_bytes(&input, &package_bytes, &skills_root, &backups_root)?;
+        let available_agents = [
+            ("claude", "Claude Code", claude_code_is_installed(&home)),
+            ("codex", "Codex", codex_is_installed(&home)),
+        ];
+        let any_agent_available = available_agents
+            .iter()
+            .any(|(_, _, available)| *available);
+        for (agent, label, available) in available_agents {
+            if !available {
+                continue;
+            }
+            let enable_result = set_local_skill_enabled_at_home(
+                &home,
+                SetLocalSkillEnabledInput {
+                    skill_name: input.skill_name.clone(),
+                    source_path: installed.installed_path.clone(),
+                    agent: agent.to_string(),
+                    enabled: true,
+                },
+            );
+            match enable_result {
+                Ok(_) => installed.enabled_agents.push(agent.to_string()),
+                Err(enable_error) => {
+                    warn!(
+                        "Skill 已安装但自动开启失败：skill_name={}, agent={}, code={}, message={}",
+                        input.skill_name, agent, enable_error.code, enable_error.message
+                    );
+                    installed.notices.push(format!(
+                        "{label} 自动开启失败：{}",
+                        enable_error.message
+                    ));
+                }
+            }
+        }
+        if !any_agent_available {
+            installed
+                .notices
+                .push("未检测到 Claude Code 或 Codex；Skill 已保存在私有仓库。".to_string());
+        }
+        Ok(installed)
     }
     .await;
 
@@ -1038,6 +1271,7 @@ fn scan_skills_root(root: &Path, location: &str, records: &mut Vec<LocalSkillRec
             Err(_) => continue,
         };
         let skill_name = parse_skill_name(&skill_md).unwrap_or_else(|_| directory_name.clone());
+        let skill_description = parse_skill_description(&skill_md);
         let metadata = fs::read_to_string(skill_path.join(INSTALL_METADATA_FILE))
             .ok()
             .and_then(|content| serde_json::from_str::<InstalledSkillMetadata>(&content).ok())
@@ -1045,27 +1279,41 @@ fn scan_skills_root(root: &Path, location: &str, records: &mut Vec<LocalSkillRec
         let path_text = skill_path.to_string_lossy().into_owned();
         let local_id_hash = sha256_hex(path_text.as_bytes());
         let skill_md_hash = sha256_hex(skill_md.as_bytes());
-        let (skill_id, version_id, version, display_name, content_hash, installed_at, status) =
-            match metadata {
-                Some(metadata) => (
-                    Some(metadata.skill_id),
-                    Some(metadata.version_id),
-                    Some(metadata.version),
-                    metadata.display_name,
-                    metadata.content_hash,
-                    Some(metadata.installed_at),
-                    "PLATFORM_INSTALLED".to_string(),
-                ),
-                None => (
-                    None,
-                    None,
-                    None,
-                    skill_name.clone(),
-                    format!("sha256:{skill_md_hash}"),
-                    None,
-                    "LOCAL_UNKNOWN".to_string(),
-                ),
-            };
+        let (
+            skill_id,
+            version_id,
+            version,
+            display_name,
+            display_description,
+            content_hash,
+            installed_at,
+            status,
+        ) = match metadata {
+            Some(metadata) => (
+                Some(metadata.skill_id),
+                Some(metadata.version_id),
+                Some(metadata.version),
+                metadata.display_name,
+                metadata.display_description,
+                metadata.content_hash,
+                Some(metadata.installed_at),
+                if metadata.origin.as_deref() == Some("PUBLISHED") {
+                    "PLATFORM_MATCHED".to_string()
+                } else {
+                    "PLATFORM_INSTALLED".to_string()
+                },
+            ),
+            None => (
+                None,
+                None,
+                None,
+                skill_name.clone(),
+                String::new(),
+                format!("sha256:{skill_md_hash}"),
+                None,
+                "LOCAL_UNKNOWN".to_string(),
+            ),
+        };
         records.push(LocalSkillRecord {
             id: format!("local-{}", &local_id_hash[..16]),
             skill_id,
@@ -1073,6 +1321,8 @@ fn scan_skills_root(root: &Path, location: &str, records: &mut Vec<LocalSkillRec
             version,
             skill_name,
             display_name,
+            display_description,
+            skill_description,
             install_path: path_text,
             content_hash,
             installed_at,
@@ -1091,23 +1341,23 @@ fn empty_local_skill_manager_state() -> LocalSkillManagerState {
         assignments: HashMap::new(),
         connections: HashMap::new(),
         legacy_sources: HashMap::new(),
+        publications: HashMap::new(),
     }
 }
 
 fn local_skill_manager_state_path(home: &Path) -> PathBuf {
-    home.join(".skills-manager").join(MANAGER_STATE_FILE)
+    kocotree_skills_root(home).join(MANAGER_STATE_FILE)
 }
 
-fn load_local_skill_manager_state(home: &Path) -> Result<LocalSkillManagerState, InstallError> {
-    let state_path = local_skill_manager_state_path(home);
-    let content = match fs::read_to_string(&state_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(empty_local_skill_manager_state());
-        }
-        Err(error) => return Err(io_error("读取 Skill 管理状态", error)),
-    };
-    let state = serde_json::from_str::<LocalSkillManagerState>(&content).map_err(|_| {
+fn legacy_local_skill_manager_state_path(home: &Path) -> PathBuf {
+    home.join(LEGACY_KOCOTREE_SKILLS_DIRECTORY)
+        .join(MANAGER_STATE_FILE)
+}
+
+fn parse_local_skill_manager_state(
+    content: &str,
+) -> Result<LocalSkillManagerState, InstallError> {
+    let state = serde_json::from_str::<LocalSkillManagerState>(content).map_err(|_| {
         InstallError::new("LOCAL_SKILL_STATE_INVALID", "Skill 管理状态文件格式无效")
     })?;
     if state.schema_version != 1 {
@@ -1119,11 +1369,10 @@ fn load_local_skill_manager_state(home: &Path) -> Result<LocalSkillManagerState,
     Ok(state)
 }
 
-fn save_local_skill_manager_state(
-    home: &Path,
+fn write_local_skill_manager_state(
+    state_path: &Path,
     state: &LocalSkillManagerState,
 ) -> Result<(), InstallError> {
-    let state_path = local_skill_manager_state_path(home);
     let manager_directory = state_path.parent().ok_or_else(|| {
         InstallError::new(
             "LOCAL_SKILL_STATE_PATH_INVALID",
@@ -1141,218 +1390,372 @@ fn save_local_skill_manager_state(
     fs::write(state_path, content).map_err(|error| io_error("保存 Skill 管理状态", error))
 }
 
-/**
- * 将旧版共享扫描目录中的 Skill 本体迁移到私有仓库。
- *
- * `.agents/skills` 会被 Codex 等 Agent 直接扫描，不能作为可独立启停的本体目录。
- * 迁移时只移动实体 Skill 目录，并重建迁移前已经存在的受管 Agent 连接。
- */
-fn migrate_shared_skills_to_private_store(home: &Path) -> Result<(), InstallError> {
-    let shared_root = shared_skills_root(home);
-    let entries = match fs::read_dir(&shared_root) {
-        Ok(entries) => entries
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| io_error("读取旧版共享 Skill", error))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(io_error("读取旧版共享 Skill 目录", error)),
-    };
-    let private_root = private_skills_root(home);
-    let mut state = load_local_skill_manager_state(home)?;
-    let mut state_changed = false;
-    let mut migrations = Vec::new();
-
-    for entry in entries {
-        let directory_name = entry.file_name();
-        if directory_name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let source = entry.path();
-        let metadata = fs::symlink_metadata(&source)
-            .map_err(|error| io_error("检查旧版 Skill 本体", error))?;
-        let link_kind = managed_directory_link_kind(&source, &metadata)
-            .map_err(|error| io_error("检查旧版 Skill 本体类型", error))?;
-        if link_kind.is_some() {
-            if source.join("SKILL.md").is_file() {
-                return Err(InstallError::with_details(
-                    "LOCAL_SKILL_MIGRATION_UNSAFE",
-                    "旧版共享目录中的 Skill 是链接，无法安全迁移",
-                    serde_json::json!({ "path": source }),
-                ));
-            }
-            continue;
-        }
-        if !metadata.is_dir() || !source.join("SKILL.md").is_file() {
-            continue;
-        }
-
-        let skill_md = fs::read_to_string(source.join("SKILL.md"))
-            .map_err(|error| io_error("读取旧版 Skill 定义", error))?;
-        let skill_name = parse_skill_name(&skill_md)?;
-        if directory_name.to_string_lossy() != skill_name {
-            return Err(InstallError::with_details(
-                "LOCAL_SKILL_MIGRATION_NAME_MISMATCH",
-                "旧版 Skill 目录名与 SKILL.md 中的名称不一致，未执行迁移",
-                serde_json::json!({
-                    "path": source,
-                    "skillName": skill_name,
-                }),
-            ));
-        }
-        let target = private_root.join(&directory_name);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err(InstallError::with_details(
-                "LOCAL_SKILL_MIGRATION_CONFLICT",
-                "私有仓库中已存在同名 Skill，未覆盖旧版共享目录",
-                serde_json::json!({
-                    "sourcePath": source,
-                    "targetPath": target,
-                }),
-            ));
-        }
-        migrations.push((source, target, directory_name, skill_name));
+fn load_local_skill_manager_state(home: &Path) -> Result<LocalSkillManagerState, InstallError> {
+    let state_path = local_skill_manager_state_path(home);
+    match fs::read_to_string(&state_path) {
+        Ok(content) => return parse_local_skill_manager_state(&content),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("读取 Skill 管理状态", error)),
     }
 
-    for (source, target, directory_name, skill_name) in migrations {
-        let canonical_source = source
-            .canonicalize()
-            .map_err(|error| io_error("定位旧版 Skill 本体", error))?;
-        let mut active_links = Vec::new();
-        let mut active_copies = Vec::new();
-        for agent in ["claude", "codex"] {
-            let agent_target = preferred_agent_skills_root(home, agent)?.join(&directory_name);
-            let Ok(target_metadata) = fs::symlink_metadata(&agent_target) else {
-                continue;
-            };
-            let target_link_kind = managed_directory_link_kind(&agent_target, &target_metadata)
-                .map_err(|error| io_error("检查 Agent Skill 连接", error))?;
-            if let Some(target_link_kind) = target_link_kind {
-                if agent_target
-                    .canonicalize()
-                    .is_ok_and(|path| path == canonical_source)
-                {
-                    active_links.push((agent.to_string(), agent_target, target_link_kind));
-                }
-                continue;
-            }
-            let connection_key = managed_connection_key(agent, &skill_name);
-            if target_metadata.is_dir()
-                && state
-                    .connections
-                    .get(&connection_key)
-                    .is_some_and(|connection| {
-                        connection.mode == ManagedConnectionMode::Copy
-                            && PathBuf::from(&connection.source_path)
-                                .canonicalize()
-                                .is_ok_and(|path| path == canonical_source)
-                            && managed_copy_points_to(&agent_target, &canonical_source)
-                    })
-            {
-                active_copies.push((agent.to_string(), agent_target));
-            }
+    let legacy_state_path = legacy_local_skill_manager_state_path(home);
+    let legacy_content = match fs::read_to_string(&legacy_state_path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(empty_local_skill_manager_state());
         }
-
-        fs::create_dir_all(&private_root)
-            .map_err(|error| io_error("创建 Skill 私有仓库", error))?;
-        fs::rename(&source, &target).map_err(|error| io_error("迁移 Skill 本体", error))?;
-        let canonical_target = target
-            .canonicalize()
-            .map_err(|error| io_error("定位迁移后的 Skill 本体", error))?;
-
-        for (agent, agent_target, target_link_kind) in active_links {
-            remove_managed_directory_link(&agent_target, target_link_kind)
-                .map_err(|error| io_error("移除旧版 Agent Skill 连接", error))?;
-            let mode = create_managed_directory_link(&canonical_target, &agent_target)
-                .map_err(|error| io_error("重建 Agent Skill 连接", error))?;
-            let connection_key = managed_connection_key(&agent, &skill_name);
-            if mode == ManagedConnectionMode::Copy {
-                let source_hash = hash_skill_directory(&canonical_target)
-                    .map_err(|error| io_error("计算 Skill 摘要", error))?;
-                state.connections.insert(
-                    connection_key,
-                    ManagedConnectionState {
-                        source_path: canonical_target.to_string_lossy().into_owned(),
-                        target_path: agent_target.to_string_lossy().into_owned(),
-                        mode,
-                        source_hash,
-                    },
-                );
-                state_changed = true;
-            } else {
-                state_changed |= state.connections.remove(&connection_key).is_some();
-            }
-            let assignments = state.assignments.entry(agent).or_default();
-            if !assignments.iter().any(|name| name == &skill_name) {
-                assignments.push(skill_name.clone());
-                assignments.sort();
-                state_changed = true;
-            }
-        }
-        for (agent, agent_target) in active_copies {
-            copy_skill_directory(&canonical_target, &agent_target)
-                .map_err(|error| io_error("迁移 Agent Skill 副本", error))?;
-            let connection_key = managed_connection_key(&agent, &skill_name);
-            let source_hash = hash_skill_directory(&canonical_target)
-                .map_err(|error| io_error("计算 Skill 摘要", error))?;
-            state.connections.insert(
-                connection_key,
-                ManagedConnectionState {
-                    source_path: canonical_target.to_string_lossy().into_owned(),
-                    target_path: agent_target.to_string_lossy().into_owned(),
-                    mode: ManagedConnectionMode::Copy,
-                    source_hash,
-                },
-            );
-            let assignments = state.assignments.entry(agent).or_default();
-            if !assignments.iter().any(|name| name == &skill_name) {
-                assignments.push(skill_name.clone());
-                assignments.sort();
-            }
-            state_changed = true;
-        }
-        let active_agents = ["claude", "codex"]
-            .into_iter()
-            .filter(|agent| {
-                let target =
-                    preferred_agent_skills_root(home, agent).map(|root| root.join(&directory_name));
-                target.is_ok_and(|target| {
-                    fs::symlink_metadata(&target).is_ok()
-                        && target.join("SKILL.md").is_file()
-                        && (target
-                            .canonicalize()
-                            .is_ok_and(|path| path == canonical_target)
-                            || managed_copy_points_to(&target, &canonical_target))
-                })
-            })
-            .collect::<Vec<_>>();
-        for agent in ["claude", "codex"] {
-            if active_agents.contains(&agent) {
-                continue;
-            }
-            if let Some(assignments) = state.assignments.get_mut(agent) {
-                let previous_length = assignments.len();
-                assignments.retain(|name| name != &skill_name);
-                state_changed |= assignments.len() != previous_length;
-            }
-            state_changed |= state
-                .connections
-                .remove(&managed_connection_key(agent, &skill_name))
-                .is_some();
-        }
-        state_changed |= state.legacy_sources.remove(&skill_name).is_some();
+        Err(error) => return Err(io_error("读取旧版 Skill 管理状态", error)),
+    };
+    let state = parse_local_skill_manager_state(&legacy_content)?;
+    if let Err(error) = write_local_skill_manager_state(&state_path, &state) {
+        warn!(
+            "迁移旧版 Skill 管理状态失败，继续使用内存状态：from={}, to={}, code={}, message={}",
+            legacy_state_path.display(),
+            state_path.display(),
+            error.code,
+            error.message
+        );
+    } else {
         info!(
-            "已将 Skill 本体迁移到私有仓库：skill_name={}, target={}",
-            skill_name,
-            target.display()
+            "旧版 Skill 管理状态已复制到 Kocotree 私有目录：from={}, to={}",
+            legacy_state_path.display(),
+            state_path.display()
         );
     }
+    Ok(state)
+}
 
-    state
-        .assignments
-        .retain(|_, assignments| !assignments.is_empty());
-    if state_changed {
-        save_local_skill_manager_state(home, &state)?;
+fn save_local_skill_manager_state(
+    home: &Path,
+    state: &LocalSkillManagerState,
+) -> Result<(), InstallError> {
+    write_local_skill_manager_state(&local_skill_manager_state_path(home), state)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodexSkillConfigState {
+    Missing,
+    Enabled,
+    Disabled,
+}
+
+fn codex_config_path(home: &Path) -> PathBuf {
+    home.join(".codex").join("config.toml")
+}
+
+fn write_codex_config(path: &Path, content: &str) -> Result<(), InstallError> {
+    if !content.trim().is_empty() {
+        toml::from_str::<toml::Value>(content).map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+                format!("修改后的 Codex 配置无效，未保存：{error}"),
+            )
+        })?;
     }
+    let parent = path.parent().ok_or_else(|| {
+        InstallError::new("LOCAL_SKILL_CODEX_CONFIG_INVALID", "Codex 配置路径无效")
+    })?;
+    fs::create_dir_all(parent).map_err(|error| io_error("创建 Codex 配置目录", error))?;
+    let existing_permissions = fs::metadata(path).ok().map(|metadata| metadata.permissions());
+    let mut temporary = TempDirBuilder::new()
+        .prefix(".kocotree-codex-config-")
+        .tempfile_in(parent)
+        .map_err(|error| io_error("创建 Codex 配置临时文件", error))?;
+    if let Some(permissions) = existing_permissions {
+        temporary
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(|error| io_error("保留 Codex 配置权限", error))?;
+    }
+    temporary
+        .write_all(content.as_bytes())
+        .map_err(|error| io_error("写入 Codex 配置临时文件", error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| io_error("同步 Codex 配置", error))?;
+    temporary
+        .persist(path)
+        .map_err(|error| io_error("保存 Codex 配置", error.error))?;
     Ok(())
+}
+
+fn skill_definition_path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn codex_skill_config_state(
+    content: &str,
+    skill_definition_path: &str,
+) -> Result<CodexSkillConfigState, InstallError> {
+    if content.trim().is_empty() {
+        return Ok(CodexSkillConfigState::Missing);
+    }
+    let config = toml::from_str::<toml::Value>(content).map_err(|error| {
+        InstallError::new(
+            "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+            format!("Codex 配置文件格式无效，未进行修改：{error}"),
+        )
+    })?;
+    let Some(entries) = config
+        .get("skills")
+        .and_then(|skills| skills.get("config"))
+        .and_then(toml::Value::as_array)
+    else {
+        return Ok(CodexSkillConfigState::Missing);
+    };
+
+    let mut state = CodexSkillConfigState::Missing;
+    for entry in entries {
+        let Some(path) = entry.get("path").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if skill_definition_path_text(Path::new(path)) != skill_definition_path {
+            continue;
+        }
+        if entry
+            .get("enabled")
+            .and_then(toml::Value::as_bool)
+            == Some(false)
+        {
+            return Ok(CodexSkillConfigState::Disabled);
+        }
+        state = CodexSkillConfigState::Enabled;
+    }
+    Ok(state)
+}
+
+fn managed_codex_config_markers(skill_definition_path: &str) -> (String, String) {
+    let marker_id = sha256_hex(skill_definition_path.as_bytes());
+    (
+        format!("# kocotree-managed-skill:begin {marker_id}"),
+        format!("# kocotree-managed-skill:end {marker_id}"),
+    )
+}
+
+fn remove_managed_codex_config_block(
+    content: &str,
+    skill_definition_path: &str,
+) -> Option<String> {
+    let (begin_marker, end_marker) = managed_codex_config_markers(skill_definition_path);
+    let begin = content.find(&begin_marker)?;
+    let block_start = content[..begin].rfind('\n').map_or(0, |index| index + 1);
+    let end_marker_start = content[begin..].find(&end_marker)? + begin;
+    let block_end = content[end_marker_start..]
+        .find('\n')
+        .map_or(content.len(), |index| end_marker_start + index + 1);
+    let mut updated = String::with_capacity(content.len() - (block_end - block_start));
+    updated.push_str(&content[..block_start]);
+    updated.push_str(&content[block_end..]);
+    Some(updated)
+}
+
+fn external_codex_skill_definition_paths(
+    home: &Path,
+    source: &Path,
+) -> Result<Vec<String>, InstallError> {
+    let mut paths = vec![skill_definition_path_text(&source.join("SKILL.md"))];
+    let Some(directory_name) = source.file_name() else {
+        return Ok(paths);
+    };
+    let legacy_entry = home
+        .join(".codex")
+        .join("skills")
+        .join(directory_name);
+    let metadata = match fs::symlink_metadata(&legacy_entry) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(error) => return Err(io_error("检查旧版 Codex Skill 连接", error)),
+    };
+    let link_kind = managed_directory_link_kind(&legacy_entry, &metadata)
+        .map_err(|error| io_error("检查旧版 Codex Skill 连接", error))?;
+    if link_kind.is_some()
+        && legacy_entry
+            .canonicalize()
+            .is_ok_and(|target| target == source)
+    {
+        paths.push(skill_definition_path_text(&legacy_entry.join("SKILL.md")));
+    }
+    Ok(paths)
+}
+
+fn potential_external_codex_definition_path(home: &Path, source: &Path) -> Option<String> {
+    Some(skill_definition_path_text(
+        &home
+            .join(".codex")
+            .join("skills")
+            .join(source.file_name()?)
+            .join("SKILL.md"),
+    ))
+}
+
+fn set_external_codex_skill_enabled(
+    home: &Path,
+    source: &Path,
+    enabled: bool,
+) -> Result<(), InstallError> {
+    let config_path = codex_config_path(home);
+    let mut content = match fs::read_to_string(&config_path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(io_error("读取 Codex 配置", error)),
+    };
+    let mut skill_definition_paths = external_codex_skill_definition_paths(home, source)?;
+    if let Some(legacy_path) = potential_external_codex_definition_path(home, source) {
+        let (begin_marker, end_marker) = managed_codex_config_markers(&legacy_path);
+        if (content.contains(&begin_marker) || content.contains(&end_marker))
+            && !skill_definition_paths.contains(&legacy_path)
+        {
+            skill_definition_paths.push(legacy_path);
+        }
+    }
+
+    if enabled {
+        let original_content = content.clone();
+        for skill_definition_path in &skill_definition_paths {
+            let (begin_marker, end_marker) =
+                managed_codex_config_markers(skill_definition_path);
+            let has_begin = content.contains(&begin_marker);
+            let has_end = content.contains(&end_marker);
+            if has_begin != has_end {
+                return Err(InstallError::new(
+                    "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+                    "管理器写入的 Codex Skill 配置不完整，未进行修改",
+                ));
+            }
+            if has_begin {
+                content = remove_managed_codex_config_block(
+                    &content,
+                    skill_definition_path,
+                )
+                .ok_or_else(|| {
+                    InstallError::new(
+                        "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+                        "管理器写入的 Codex Skill 配置不完整，未进行修改",
+                    )
+                })?;
+            }
+        }
+        for skill_definition_path in &skill_definition_paths {
+            if codex_skill_config_state(&content, skill_definition_path)?
+                == CodexSkillConfigState::Disabled
+            {
+                return Err(InstallError::new(
+                    "LOCAL_SKILL_CODEX_CONFIG_UNMANAGED",
+                    "该 Skill 仍被用户自己的 Codex 配置关闭，请先处理该配置",
+                ));
+            }
+        }
+        if content == original_content {
+            return Ok(());
+        }
+    } else {
+        let mut paths_to_disable = Vec::new();
+        for skill_definition_path in &skill_definition_paths {
+            let (begin_marker, end_marker) =
+                managed_codex_config_markers(skill_definition_path);
+            let has_begin = content.contains(&begin_marker);
+            let has_end = content.contains(&end_marker);
+            if has_begin != has_end {
+                return Err(InstallError::new(
+                    "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+                    "管理器写入的 Codex Skill 配置不完整，未进行修改",
+                ));
+            }
+            if has_begin {
+                continue;
+            }
+            match codex_skill_config_state(&content, skill_definition_path)? {
+                CodexSkillConfigState::Disabled => continue,
+                CodexSkillConfigState::Enabled => {
+                    return Err(InstallError::new(
+                        "LOCAL_SKILL_CODEX_CONFIG_CONFLICT",
+                        "Codex 配置中已有该 Skill 的启用项，未进行覆盖",
+                    ));
+                }
+                CodexSkillConfigState::Missing => {
+                    paths_to_disable.push(skill_definition_path);
+                }
+            }
+        }
+        if paths_to_disable.is_empty() {
+            return Ok(());
+        }
+        for skill_definition_path in paths_to_disable {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            if !content.is_empty() && !content.ends_with("\n\n") {
+                content.push('\n');
+            }
+            let (begin_marker, end_marker) =
+                managed_codex_config_markers(skill_definition_path);
+            let quoted_path = serde_json::to_string(skill_definition_path).map_err(|_| {
+                InstallError::new(
+                    "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+                    "无法生成 Codex Skill 配置",
+                )
+            })?;
+            content.push_str(&begin_marker);
+            content.push('\n');
+            content.push_str("[[skills.config]]\npath = ");
+            content.push_str(&quoted_path);
+            content.push_str("\nenabled = false\n");
+            content.push_str(&end_marker);
+            content.push('\n');
+        }
+    }
+
+    write_codex_config(&config_path, &content)
+}
+
+fn remove_owned_codex_disable_for_path(
+    home: &Path,
+    skill_definition_path: &str,
+) -> Result<(), InstallError> {
+    let config_path = codex_config_path(home);
+    let content = match fs::read_to_string(&config_path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error("读取 Codex 配置", error)),
+    };
+    let Some(updated) = remove_managed_codex_config_block(&content, skill_definition_path) else {
+        return Ok(());
+    };
+    write_codex_config(&config_path, &updated)
+}
+
+fn codex_disabled_skill_paths(home: &Path) -> Result<HashSet<String>, InstallError> {
+    let content = match fs::read_to_string(codex_config_path(home)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(io_error("读取 Codex 配置", error)),
+    };
+    if content.trim().is_empty() {
+        return Ok(HashSet::new());
+    }
+    let config = toml::from_str::<toml::Value>(&content).map_err(|error| {
+        InstallError::new(
+            "LOCAL_SKILL_CODEX_CONFIG_INVALID",
+            format!("Codex 配置文件格式无效：{error}"),
+        )
+    })?;
+    let disabled = config
+        .get("skills")
+        .and_then(|skills| skills.get("config"))
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .get("enabled")
+                .and_then(toml::Value::as_bool)
+                == Some(false)
+        })
+        .filter_map(|entry| entry.get("path").and_then(toml::Value::as_str))
+        .map(|path| skill_definition_path_text(Path::new(path)))
+        .collect();
+    Ok(disabled)
 }
 
 #[cfg(any(windows, test))]
@@ -1435,8 +1838,24 @@ fn refresh_managed_copies(home: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
+fn apply_managed_publication(
+    record: &mut LocalSkillRecord,
+    metadata: &InstalledSkillMetadata,
+) {
+    if metadata.schema_version != 1 || metadata.skill_name != record.skill_name {
+        return;
+    }
+    record.skill_id = Some(metadata.skill_id.clone());
+    record.version_id = Some(metadata.version_id.clone());
+    record.version = Some(metadata.version.clone());
+    record.display_name = metadata.display_name.clone();
+    record.display_description = metadata.display_description.clone();
+    record.content_hash = metadata.content_hash.clone();
+    record.installed_at = Some(metadata.installed_at.clone());
+    record.status = "PLATFORM_MATCHED".to_string();
+}
+
 fn scan_local_skills_from_home(home: &Path) -> Result<Vec<LocalSkillRecord>, InstallError> {
-    migrate_shared_skills_to_private_store(home)?;
     #[cfg(any(windows, test))]
     if let Err(error) = refresh_managed_copies(home) {
         warn!(
@@ -1446,6 +1865,7 @@ fn scan_local_skills_from_home(home: &Path) -> Result<Vec<LocalSkillRecord>, Ins
     }
     let roots = [
         ("MANAGER", private_skills_root(home)),
+        ("EXTERNAL", external_skills_manager_root(home)),
         ("AGENTS", shared_skills_root(home)),
         ("CLAUDE", home.join(".claude").join("skills")),
         ("CODEX", home.join(".codex").join("skills")),
@@ -1461,6 +1881,30 @@ fn scan_local_skills_from_home(home: &Path) -> Result<Vec<LocalSkillRecord>, Ins
         );
         empty_local_skill_manager_state()
     });
+    for record in &mut records {
+        if let Some(metadata) = manager_state.publications.get(&record.resolved_path) {
+            apply_managed_publication(record, metadata);
+        }
+    }
+    let disabled_codex_skills = codex_disabled_skill_paths(home).unwrap_or_else(|error| {
+        warn!(
+            "读取 Codex Skill 开关状态失败，按开启状态继续：code={}, message={}",
+            error.code, error.message
+        );
+        HashSet::new()
+    });
+    let mut legacy_codex_paths_by_source = HashMap::<String, Vec<String>>::new();
+    for record in records.iter().filter(|record| {
+        record.location == "CODEX"
+            && matches!(record.entry_kind.as_str(), "SYMLINK" | "JUNCTION")
+    }) {
+        legacy_codex_paths_by_source
+            .entry(record.resolved_path.clone())
+            .or_default()
+            .push(skill_definition_path_text(
+                &PathBuf::from(&record.install_path).join("SKILL.md"),
+            ));
+    }
     #[cfg(any(windows, test))]
     {
         for record in records
@@ -1498,10 +1942,7 @@ fn scan_local_skills_from_home(home: &Path) -> Result<Vec<LocalSkillRecord>, Ins
             record.resolved_path = source_path.to_string_lossy().into_owned();
         }
     }
-    for record in records
-        .iter_mut()
-        .filter(|record| record.location == "MANAGER" || record.location == "AGENTS")
-    {
+    for record in records.iter_mut().filter(|record| record.location == "MANAGER") {
         record.assigned_agents = ["claude", "codex"]
             .iter()
             .filter(|agent| {
@@ -1512,6 +1953,20 @@ fn scan_local_skills_from_home(home: &Path) -> Result<Vec<LocalSkillRecord>, Ins
             })
             .map(|agent| (*agent).to_string())
             .collect();
+    }
+    for record in records.iter_mut().filter(|record| record.location == "AGENTS") {
+        let mut discovered_paths = vec![skill_definition_path_text(
+            &PathBuf::from(&record.install_path).join("SKILL.md"),
+        )];
+        if let Some(legacy_paths) = legacy_codex_paths_by_source.get(&record.resolved_path) {
+            discovered_paths.extend(legacy_paths.iter().cloned());
+        }
+        if discovered_paths
+            .iter()
+            .any(|path| !disabled_codex_skills.contains(path))
+        {
+            record.assigned_agents.push("codex".to_string());
+        }
     }
     records.sort_by(|left, right| {
         left.display_name
@@ -1548,35 +2003,6 @@ fn preferred_agent_skills_root(home: &Path, agent: &str) -> Result<PathBuf, Inst
             "不支持的 Agent 类型",
         )),
     }
-}
-
-fn verified_legacy_shared_source(
-    home: &Path,
-    skill_name: &str,
-) -> Result<Option<PathBuf>, InstallError> {
-    let legacy_source = shared_skills_root(home).join(skill_name);
-    let metadata = match fs::symlink_metadata(&legacy_source) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error("检查旧版 Skill 本体", error)),
-    };
-    let link_kind = managed_directory_link_kind(&legacy_source, &metadata)
-        .map_err(|error| io_error("检查旧版 Skill 本体类型", error))?;
-    if link_kind.is_some() || !metadata.is_dir() {
-        return Ok(None);
-    }
-    let skill_md = match fs::read_to_string(legacy_source.join("SKILL.md")) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error("读取旧版 Skill 定义", error)),
-    };
-    if parse_skill_name(&skill_md).ok().as_deref() != Some(skill_name) {
-        return Ok(None);
-    }
-    legacy_source
-        .canonicalize()
-        .map(Some)
-        .map_err(|error| io_error("定位旧版 Skill 本体", error))
 }
 
 #[cfg(unix)]
@@ -1716,11 +2142,16 @@ fn set_local_skill_enabled_at_home(
     home: &Path,
     input: SetLocalSkillEnabledInput,
 ) -> Result<Vec<LocalSkillRecord>, InstallError> {
-    migrate_shared_skills_to_private_store(home)?;
     if input.enabled && input.agent == "claude" && !claude_code_is_installed(home) {
         return Err(InstallError::new(
             "LOCAL_SKILL_AGENT_NOT_INSTALLED",
             "未检测到 Claude Code，安装后才能开启 Skill",
+        ));
+    }
+    if input.enabled && input.agent == "codex" && !codex_is_installed(home) {
+        return Err(InstallError::new(
+            "LOCAL_SKILL_AGENT_NOT_INSTALLED",
+            "未检测到 Codex，安装后才能开启 Skill",
         ));
     }
     let requested_source_path = PathBuf::from(&input.source_path);
@@ -1735,17 +2166,24 @@ fn set_local_skill_enabled_at_home(
             format!("Skill 本体不存在：{error}"),
         )
     })?;
-    let allowed_source_roots = [private_skills_root(home)]
-        .into_iter()
-        .filter_map(|root| root.canonicalize().ok())
-        .collect::<Vec<_>>();
-    let source_is_direct_child = allowed_source_roots
-        .iter()
-        .any(|root| canonical_source.parent() == Some(root.as_path()));
-    if !source_is_direct_child || !canonical_source.join("SKILL.md").is_file() {
+    let private_root = private_skills_root(home).canonicalize().ok();
+    let external_root = external_skills_manager_root(home).canonicalize().ok();
+    let shared_root = shared_skills_root(home).canonicalize().ok();
+    let source_is_private = private_root
+        .as_ref()
+        .is_some_and(|root| canonical_source.parent() == Some(root.as_path()));
+    let source_is_shared = shared_root
+        .as_ref()
+        .is_some_and(|root| canonical_source.parent() == Some(root.as_path()));
+    let source_is_external = external_root
+        .as_ref()
+        .is_some_and(|root| canonical_source.parent() == Some(root.as_path()));
+    if (!source_is_private && !source_is_shared && !source_is_external)
+        || !canonical_source.join("SKILL.md").is_file()
+    {
         return Err(InstallError::new(
             "LOCAL_SKILL_SOURCE_UNMANAGED",
-            "只能控制 Skill 私有仓库中的实体 Skill",
+            "只能控制管理器仓库、外部仓库或 .agents/skills 中的实体 Skill",
         ));
     }
     let skill_md = fs::read_to_string(canonical_source.join("SKILL.md"))
@@ -1756,6 +2194,12 @@ fn set_local_skill_enabled_at_home(
             "LOCAL_SKILL_NAME_MISMATCH",
             "Skill 名称与本体中的定义不一致",
         ));
+    }
+    // Codex 原生读取 .agents/skills 并通过配置启停；Claude Code 需要继续走
+    // 下方的受管入口流程，在 ~/.claude/skills 中创建或移除连接。
+    if source_is_shared && input.agent == "codex" {
+        set_external_codex_skill_enabled(home, &canonical_source, input.enabled)?;
+        return scan_local_skills_from_home(home);
     }
     let directory_name = source_path
         .file_name()
@@ -1768,8 +2212,6 @@ fn set_local_skill_enabled_at_home(
     let connection_key = managed_connection_key(&input.agent, &input.skill_name);
     let mut manager_state = load_local_skill_manager_state(home)?;
     let mut manager_state_changed = false;
-    let legacy_manager_source = verified_legacy_shared_source(home, &input.skill_name)?;
-    let mut legacy_links_to_replace = Vec::new();
     #[cfg(any(windows, test))]
     let stored_connection = manager_state.connections.get(&connection_key).cloned();
     #[cfg(any(windows, test))]
@@ -1797,19 +2239,9 @@ fn set_local_skill_enabled_at_home(
                             )
                         })?;
                         if current_target != canonical_source {
-                            if legacy_manager_source
-                                .as_ref()
-                                .is_some_and(|legacy_source| *legacy_source == current_target)
-                            {
-                                legacy_links_to_replace.push((
-                                    target_path.clone(),
-                                    connection_mode_from_link_kind(link_kind),
-                                ));
-                                continue;
-                            }
                             return Err(InstallError::new(
                                 "LOCAL_SKILL_TARGET_CONFLICT",
-                                "目标位置已有指向其他 Skill 的连接",
+                                "目标位置已有指向外部或其他 Skill 的连接，请先单独清理该连接",
                             ));
                         }
                         active_mode = Some(connection_mode_from_link_kind(link_kind));
@@ -1838,23 +2270,6 @@ fn set_local_skill_enabled_at_home(
                     return Err(io_error("检查 Agent Skill 入口", error));
                 }
             }
-        }
-        let migrated_legacy_connection = !legacy_links_to_replace.is_empty();
-        for (target_path, mode) in legacy_links_to_replace {
-            remove_managed_connection_target(&target_path, mode)
-                .map_err(|error| io_error("迁移旧版 Agent Skill 连接", error))?;
-        }
-        if migrated_legacy_connection {
-            let legacy_source = legacy_manager_source
-                .as_ref()
-                .expect("迁移旧连接前必须确认旧版 Skill 本体")
-                .to_string_lossy()
-                .into_owned();
-            manager_state_changed |=
-                manager_state.legacy_sources.get(&input.skill_name) != Some(&legacy_source);
-            manager_state
-                .legacy_sources
-                .insert(input.skill_name.clone(), legacy_source);
         }
         if active_mode.is_none() {
             let preferred_root = preferred_agent_skills_root(home, &input.agent)?;
@@ -1973,6 +2388,256 @@ fn set_local_skill_enabled_on_disk(
     set_local_skill_enabled_at_home(&home, input)
 }
 
+fn rollback_local_skill_adoption(
+    source: &Path,
+    managed_source: &Path,
+    connection_mode: Option<ManagedConnectionMode>,
+) -> Result<(), InstallError> {
+    if let Some(mode) = connection_mode {
+        remove_managed_connection_target(source, mode).map_err(|error| {
+            InstallError::with_details(
+                "LOCAL_SKILL_ADOPTION_ROLLBACK_FAILED",
+                format!("恢复技能失败：无法移除新建入口：{error}"),
+                serde_json::json!({
+                    "sourcePath": source,
+                    "managedPath": managed_source,
+                }),
+            )
+        })?;
+    } else if fs::symlink_metadata(source).is_ok() {
+        return Err(InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_ROLLBACK_FAILED",
+            "恢复技能失败：原位置出现了新的文件，请不要手动移动相关目录",
+            serde_json::json!({
+                "sourcePath": source,
+                "managedPath": managed_source,
+            }),
+        ));
+    }
+    fs::rename(managed_source, source).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_ROLLBACK_FAILED",
+            format!("恢复技能失败：{error}"),
+            serde_json::json!({
+                "sourcePath": source,
+                "managedPath": managed_source,
+            }),
+        )
+    })
+}
+
+fn adopt_local_skill_at_home(
+    home: &Path,
+    input: AdoptLocalSkillInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    let claude_root = home.join(".claude").join("skills");
+    let codex_root = home.join(".codex").join("skills");
+    let mut agent_records = Vec::new();
+    scan_skills_root(&claude_root, "CLAUDE", &mut agent_records);
+    scan_skills_root(&codex_root, "CODEX", &mut agent_records);
+    let source_record = agent_records
+        .into_iter()
+        .find(|record| record.id == input.record_id)
+        .ok_or_else(|| {
+            InstallError::new(
+                "LOCAL_SKILL_ADOPTION_SOURCE_INVALID",
+                "这个技能已经发生变化，请重新扫描后再试",
+            )
+        })?;
+    let (agent, agent_label, expected_root) = match source_record.location.as_str() {
+        "CLAUDE" => ("claude", "Claude Code", claude_root),
+        "CODEX" => ("codex", "Codex", codex_root),
+        _ => {
+            return Err(InstallError::new(
+                "LOCAL_SKILL_ADOPTION_SOURCE_INVALID",
+                "只能设置 Claude Code 或 Codex 中独立安装的技能",
+            ));
+        }
+    };
+    let skill_name = source_record.skill_name;
+    if !is_valid_skill_name(&skill_name) {
+        return Err(InstallError::new(
+            "INVALID_SKILL_NAME",
+            "技能名称格式无效，暂时无法设为可管理",
+        ));
+    }
+
+    let source = PathBuf::from(source_record.install_path);
+    if source.parent() != Some(expected_root.as_path())
+        || source.file_name().and_then(|name| name.to_str()) != Some(skill_name.as_str())
+        || source_record.entry_kind != "DIRECTORY"
+    {
+        return Err(InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_SOURCE_INVALID",
+            "只能设置 Agent 技能目录中独立安装的技能",
+            serde_json::json!({ "path": source }),
+        ));
+    }
+    let source_metadata = fs::symlink_metadata(&source).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_SOURCE_INVALID",
+            "这个技能已经发生变化，请重新扫描后再试",
+            serde_json::json!({ "path": source, "reason": error.to_string() }),
+        )
+    })?;
+    let source_link_kind = managed_directory_link_kind(&source, &source_metadata)
+        .map_err(|error| io_error("检查 Agent 技能", error))?;
+    if source_link_kind.is_some() || !source_metadata.is_dir() {
+        return Err(InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_SOURCE_INVALID",
+            "这个技能已经可以管理，或者其文件已经发生变化，请重新扫描后再试",
+            serde_json::json!({ "path": source }),
+        ));
+    }
+    let skill_definition = source.join("SKILL.md");
+    let skill_md = fs::read_to_string(&skill_definition).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_SOURCE_INVALID",
+            "无法读取这个技能的定义文件，本次没有修改任何文件",
+            serde_json::json!({ "path": skill_definition, "reason": error.to_string() }),
+        )
+    })?;
+    let parsed_skill_name = parse_skill_name(&skill_md)?;
+    if parsed_skill_name != skill_name {
+        return Err(InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_NAME_MISMATCH",
+            "技能文件夹名称与技能定义不一致，本次没有修改任何文件",
+            serde_json::json!({
+                "path": source,
+                "folderName": skill_name,
+                "skillName": parsed_skill_name,
+            }),
+        ));
+    }
+
+    let managed_source = private_skills_root(home).join(&skill_name);
+    match fs::symlink_metadata(&managed_source) {
+        Ok(_) => {
+            return Err(InstallError::with_details(
+                "LOCAL_SKILL_ADOPTION_NAME_CONFLICT",
+                "Kocotree 中已经存在同名技能，本次没有修改任何文件",
+                serde_json::json!({
+                    "sourcePath": source,
+                    "managedPath": managed_source,
+                }),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("检查 Kocotree 中的同名技能", error)),
+    }
+
+    let original_canonical_path = source
+        .canonicalize()
+        .map_err(|error| io_error("定位 Agent 技能", error))?
+        .to_string_lossy()
+        .into_owned();
+    let mut manager_state = load_local_skill_manager_state(home)?;
+    fs::create_dir_all(private_skills_root(home))
+        .map_err(|error| io_error("创建 Kocotree 技能目录", error))?;
+    fs::rename(&source, &managed_source).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_SKILL_ADOPTION_MOVE_FAILED",
+            format!("无法安全移动这个技能，本次没有修改任何文件：{error}"),
+            serde_json::json!({
+                "sourcePath": source,
+                "managedPath": managed_source,
+            }),
+        )
+    })?;
+
+    let managed_canonical_path = match managed_source.canonicalize() {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) => {
+            if let Err(rollback_error) =
+                rollback_local_skill_adoption(&source, &managed_source, None)
+            {
+                return Err(rollback_error);
+            }
+            return Err(io_error("定位 Kocotree 技能", error));
+        }
+    };
+
+    let connection_mode = match create_managed_directory_link(&managed_source, &source) {
+        Ok(mode) => mode,
+        Err(error) => {
+            if let Err(rollback_error) =
+                rollback_local_skill_adoption(&source, &managed_source, None)
+            {
+                return Err(rollback_error);
+            }
+            return Err(InstallError::with_details(
+                "LOCAL_SKILL_ADOPTION_LINK_FAILED",
+                format!("无法为 {agent_label} 恢复技能入口，本次操作已撤销：{error}"),
+                serde_json::json!({
+                    "sourcePath": source,
+                    "managedPath": managed_source,
+                }),
+            ));
+        }
+    };
+    let assigned_skills = manager_state
+        .assignments
+        .entry(agent.to_string())
+        .or_default();
+    if !assigned_skills.iter().any(|name| name == &skill_name) {
+        assigned_skills.push(skill_name.clone());
+        assigned_skills.sort();
+    }
+    let connection_key = managed_connection_key(agent, &skill_name);
+    if connection_mode == ManagedConnectionMode::Copy {
+        let source_hash = match hash_skill_directory(&managed_source) {
+            Ok(hash) => hash,
+            Err(error) => {
+                if let Err(rollback_error) = rollback_local_skill_adoption(
+                    &source,
+                    &managed_source,
+                    Some(connection_mode),
+                ) {
+                    return Err(rollback_error);
+                }
+                return Err(io_error("计算技能摘要", error));
+            }
+        };
+        manager_state.connections.insert(
+            connection_key,
+            ManagedConnectionState {
+                source_path: managed_canonical_path.clone(),
+                target_path: source.to_string_lossy().into_owned(),
+                mode: connection_mode,
+                source_hash,
+            },
+        );
+    } else {
+        manager_state.connections.remove(&connection_key);
+    }
+    if let Some(publication) = manager_state.publications.remove(&original_canonical_path) {
+        manager_state
+            .publications
+            .insert(managed_canonical_path, publication);
+    }
+
+    if let Err(state_error) = save_local_skill_manager_state(home, &manager_state) {
+        if let Err(rollback_error) = rollback_local_skill_adoption(
+            &source,
+            &managed_source,
+            Some(connection_mode),
+        ) {
+            return Err(rollback_error);
+        }
+        return Err(state_error);
+    }
+
+    scan_local_skills_from_home(home)
+}
+
+fn adopt_local_skill_on_disk(
+    input: AdoptLocalSkillInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录"))?;
+    adopt_local_skill_at_home(&home, input)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum LocalRemovalKind {
     ManagedLink(ManagedDirectoryLinkKind),
@@ -1981,6 +2646,84 @@ enum LocalRemovalKind {
 
 fn uninstall_io_error(action: &str, error: std::io::Error) -> InstallError {
     InstallError::new("LOCAL_UNINSTALL_IO_ERROR", format!("{action}失败：{error}"))
+}
+
+#[cfg(target_os = "macos")]
+fn move_local_skill_path_to_trash(action: &str, path: &Path) -> Result<(), InstallError> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录"))?;
+    let trash_root = home.join(".Trash");
+    fs::create_dir_all(&trash_root).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_TRASH_FAILED",
+            format!("{action}失败：无法访问用户废纸篓：{error}"),
+            serde_json::json!({ "path": path, "trashPath": trash_root }),
+        )
+    })?;
+    let file_name = path.file_name().ok_or_else(|| {
+        InstallError::with_details(
+            "LOCAL_TRASH_FAILED",
+            format!("{action}失败：目标名称无效"),
+            serde_json::json!({ "path": path }),
+        )
+    })?;
+    let mut destination = trash_root.join(file_name);
+    let destination_exists = match fs::symlink_metadata(&destination) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(InstallError::with_details(
+                "LOCAL_TRASH_FAILED",
+                format!("{action}失败：无法检查废纸篓中的同名项目：{error}"),
+                serde_json::json!({ "path": path, "trashPath": destination }),
+            ));
+        }
+    };
+    if destination_exists {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let base_name = file_name.to_string_lossy();
+        destination = (0_u16..1_000)
+            .map(|attempt| {
+                trash_root.join(format!(
+                    "{base_name}-{timestamp}-{}-{attempt}",
+                    std::process::id()
+                ))
+            })
+            .find(|candidate| {
+                matches!(
+                    fs::symlink_metadata(candidate),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                )
+            })
+            .ok_or_else(|| {
+                InstallError::with_details(
+                    "LOCAL_TRASH_FAILED",
+                    format!("{action}失败：废纸篓中无法生成不重复的名称"),
+                    serde_json::json!({ "path": path, "trashPath": trash_root }),
+                )
+            })?;
+    }
+    fs::rename(path, &destination).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_TRASH_FAILED",
+            format!("{action}失败：无法移动到用户废纸篓：{error}"),
+            serde_json::json!({ "path": path, "trashPath": destination }),
+        )
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_local_skill_path_to_trash(action: &str, path: &Path) -> Result<(), InstallError> {
+    trash::delete(path).map_err(|error| {
+        InstallError::with_details(
+            "LOCAL_TRASH_FAILED",
+            format!("{action}失败：{error}"),
+            serde_json::json!({ "path": path }),
+        )
+    })
 }
 
 fn owned_install_metadata_matches(
@@ -2017,7 +2760,6 @@ fn remove_local_skill_at_home(
     home: &Path,
     input: RemoveLocalSkillInput,
 ) -> Result<Vec<LocalSkillRecord>, InstallError> {
-    migrate_shared_skills_to_private_store(home)?;
     if !is_valid_skill_name(&input.skill_name) {
         return Err(InstallError::new(
             "INVALID_SKILL_NAME",
@@ -2058,8 +2800,6 @@ fn remove_local_skill_at_home(
     }
 
     let mut manager_state = load_local_skill_manager_state(home)?;
-    let legacy_manager_source = verified_legacy_shared_source(home, &input.skill_name)?;
-    let mut found_legacy_connection = false;
     let mut removal_targets = Vec::<(PathBuf, LocalRemovalKind)>::new();
     for agent in ["claude", "codex"] {
         let target = preferred_agent_skills_root(home, agent)?.join(&input.skill_name);
@@ -2081,17 +2821,13 @@ fn remove_local_skill_at_home(
             let points_to_current_source = canonical_source
                 .as_ref()
                 .is_some_and(|expected_source| &current_target == expected_source);
-            let points_to_legacy_source = legacy_manager_source
-                .as_ref()
-                .is_some_and(|legacy_source| &current_target == legacy_source);
-            if !points_to_current_source && !points_to_legacy_source {
+            if !points_to_current_source {
                 return Err(InstallError::with_details(
                     "LOCAL_UNINSTALL_CONNECTION_CONFLICT",
                     "Agent 中的同名连接指向其他位置，未执行删除",
                     serde_json::json!({ "path": target }),
                 ));
             }
-            found_legacy_connection |= points_to_legacy_source;
             removal_targets.push((target, LocalRemovalKind::ManagedLink(link_kind)));
             continue;
         }
@@ -2137,37 +2873,25 @@ fn remove_local_skill_at_home(
 
     for (target, kind) in &removal_targets {
         match kind {
-            LocalRemovalKind::ManagedLink(link_kind) => {
-                remove_managed_directory_link(target, *link_kind)
-                    .map_err(|error| uninstall_io_error("移除 Agent Skill 连接", error))?;
+            LocalRemovalKind::ManagedLink(_) => {
+                move_local_skill_path_to_trash("将 Agent Skill 连接移到回收站", target)?;
             }
             LocalRemovalKind::Directory => {
-                fs::remove_dir_all(target)
-                    .map_err(|error| uninstall_io_error("删除 Agent Skill 目录", error))?;
+                move_local_skill_path_to_trash("将 Agent Skill 目录移到回收站", target)?;
             }
         }
     }
     if source_owned {
-        fs::remove_dir_all(&source)
-            .map_err(|error| uninstall_io_error("删除 Skill 本体", error))?;
-    }
-    let legacy_was_migrated = legacy_manager_source.as_ref().is_some_and(|legacy_source| {
-        manager_state
-            .legacy_sources
-            .get(&input.skill_name)
-            .and_then(|path| PathBuf::from(path).canonicalize().ok())
-            .is_some_and(|path| path == *legacy_source)
-    });
-    if (found_legacy_connection || legacy_was_migrated) && legacy_manager_source.is_some() {
-        fs::remove_dir_all(
-            legacy_manager_source
-                .as_ref()
-                .expect("已确认存在旧版 Skill 本体"),
-        )
-        .map_err(|error| uninstall_io_error("删除旧版 Skill 本体", error))?;
+        move_local_skill_path_to_trash("将 Skill 本体移到回收站", &source)?;
     }
 
     let mut state_changed = false;
+    if let Some(source_path) = &canonical_source {
+        state_changed |= manager_state
+            .publications
+            .remove(&source_path.to_string_lossy().into_owned())
+            .is_some();
+    }
     for agent in ["claude", "codex"] {
         if let Some(assignments) = manager_state.assignments.get_mut(agent) {
             let previous_length = assignments.len();
@@ -2201,6 +2925,726 @@ fn remove_local_skill_on_disk(
     remove_local_skill_at_home(&home, input)
 }
 
+fn local_skill_root_for_location(home: &Path, location: &str) -> Option<PathBuf> {
+    match location {
+        "MANAGER" => Some(private_skills_root(home)),
+        "AGENTS" => Some(shared_skills_root(home)),
+        "CLAUDE" => Some(home.join(".claude").join("skills")),
+        "CODEX" => Some(home.join(".codex").join("skills")),
+        _ => None,
+    }
+}
+
+fn remove_local_skill_entries_at_home(
+    home: &Path,
+    input: RemoveLocalSkillEntriesInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    if input.record_ids.is_empty() {
+        return Err(InstallError::new(
+            "LOCAL_ENTRY_DELETE_EMPTY",
+            "没有选择要移到回收站的本地 Skill 文件",
+        ));
+    }
+    if input.record_ids.len() > 32 {
+        return Err(InstallError::new(
+            "LOCAL_ENTRY_DELETE_TOO_MANY",
+            "一次移到回收站的本地 Skill 文件过多",
+        ));
+    }
+
+    let records = scan_local_skills_from_home(home)?;
+    let requested_ids = input.record_ids.into_iter().collect::<HashSet<_>>();
+    let mut targets = records
+        .iter()
+        .filter(|record| requested_ids.contains(&record.id))
+        .collect::<Vec<_>>();
+    if targets.len() != requested_ids.len() {
+        return Err(InstallError::new(
+            "LOCAL_ENTRY_DELETE_STALE",
+            "本地 Skill 文件已经发生变化，请重新扫描后再删除",
+        ));
+    }
+
+    let selected_paths = targets
+        .iter()
+        .map(|record| record.install_path.as_str())
+        .collect::<HashSet<_>>();
+    let removed_publication_paths = targets
+        .iter()
+        .filter(|target| {
+            !records.iter().any(|record| {
+                record.resolved_path == target.resolved_path
+                    && !requested_ids.contains(&record.id)
+            })
+        })
+        .map(|record| record.resolved_path.clone())
+        .collect::<HashSet<_>>();
+    for target in &targets {
+        let target_path = PathBuf::from(&target.install_path);
+        let expected_root =
+            local_skill_root_for_location(home, &target.location).ok_or_else(|| {
+                InstallError::new("LOCAL_ENTRY_DELETE_LOCATION_INVALID", "本地 Skill 位置无效")
+            })?;
+        if target_path.parent() != Some(expected_root.as_path()) {
+            return Err(InstallError::with_details(
+                "LOCAL_ENTRY_DELETE_PATH_UNSAFE",
+                "要移到回收站的路径不在允许的 Skill 目录中",
+                serde_json::json!({ "path": target_path }),
+            ));
+        }
+        let metadata = fs::symlink_metadata(&target_path)
+            .map_err(|error| uninstall_io_error("检查本地 Skill 文件", error))?;
+        let link_kind = managed_directory_link_kind(&target_path, &metadata)
+            .map_err(|error| uninstall_io_error("检查本地 Skill 连接", error))?;
+        if link_kind.is_none() && !metadata.is_dir() {
+            return Err(InstallError::with_details(
+                "LOCAL_ENTRY_DELETE_TARGET_UNSAFE",
+                "要移到回收站的本地 Skill 既不是目录也不是目录连接",
+                serde_json::json!({ "path": target_path }),
+            ));
+        }
+        if link_kind.is_none() && target.entry_kind != "COPY" {
+            let referenced_by_unselected_entry = records.iter().any(|record| {
+                record.resolved_path == target.resolved_path
+                    && record.install_path != target.install_path
+                    && !selected_paths.contains(record.install_path.as_str())
+            });
+            if referenced_by_unselected_entry {
+                return Err(InstallError::with_details(
+                    "LOCAL_ENTRY_DELETE_STILL_REFERENCED",
+                    "该 Skill 目录仍被其他 Agent 引用，请在“全部 Agents”中彻底删除",
+                    serde_json::json!({ "path": target_path }),
+                ));
+            }
+        }
+    }
+
+    targets.sort_by_key(|record| {
+        let path = PathBuf::from(&record.install_path);
+        fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|metadata| managed_directory_link_kind(&path, &metadata).ok().flatten())
+            .is_none()
+    });
+    let removed_codex_skill_definitions = targets
+        .iter()
+        .flat_map(|record| {
+            if record.location == "AGENTS" && record.entry_kind == "DIRECTORY" {
+                let source = PathBuf::from(&record.install_path);
+                let mut paths = vec![skill_definition_path_text(&source.join("SKILL.md"))];
+                if let Some(legacy_path) = potential_external_codex_definition_path(home, &source)
+                {
+                    paths.push(legacy_path);
+                }
+                paths
+            } else if record.location == "CODEX"
+                && matches!(record.entry_kind.as_str(), "SYMLINK" | "JUNCTION")
+            {
+                vec![skill_definition_path_text(
+                    &PathBuf::from(&record.install_path).join("SKILL.md"),
+                )]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect::<HashSet<_>>();
+    for target in &targets {
+        let target_path = PathBuf::from(&target.install_path);
+        let metadata = fs::symlink_metadata(&target_path)
+            .map_err(|error| uninstall_io_error("检查本地 Skill 文件", error))?;
+        if managed_directory_link_kind(&target_path, &metadata)
+            .map_err(|error| uninstall_io_error("检查本地 Skill 连接", error))?
+            .is_some()
+        {
+            move_local_skill_path_to_trash("将本地 Skill 连接移到回收站", &target_path)?;
+        } else {
+            move_local_skill_path_to_trash("将本地 Skill 目录移到回收站", &target_path)?;
+        }
+    }
+    for skill_definition in removed_codex_skill_definitions {
+        if let Err(error) = remove_owned_codex_disable_for_path(home, &skill_definition) {
+            warn!(
+                "清理已删除 Skill 的 Codex 开关配置失败：path={}, code={}, message={}",
+                skill_definition, error.code, error.message
+            );
+        }
+    }
+
+    let mut manager_state = load_local_skill_manager_state(home)?;
+    let mut state_changed = false;
+    for resolved_path in removed_publication_paths {
+        state_changed |= manager_state.publications.remove(&resolved_path).is_some();
+    }
+    for target in &targets {
+        let affected_agents: &[&str] = match target.location.as_str() {
+            "CLAUDE" => &["claude"],
+            "CODEX" => &["codex"],
+            _ => &["claude", "codex"],
+        };
+        for agent in affected_agents {
+            if let Some(assignments) = manager_state.assignments.get_mut(*agent) {
+                let previous_length = assignments.len();
+                assignments.retain(|skill_name| skill_name != &target.skill_name);
+                state_changed |= assignments.len() != previous_length;
+            }
+            state_changed |= manager_state
+                .connections
+                .remove(&managed_connection_key(agent, &target.skill_name))
+                .is_some();
+        }
+        if matches!(target.location.as_str(), "MANAGER" | "AGENTS") {
+            state_changed |= manager_state
+                .legacy_sources
+                .remove(&target.skill_name)
+                .is_some();
+        }
+    }
+    manager_state
+        .assignments
+        .retain(|_, assignments| !assignments.is_empty());
+    if state_changed {
+        save_local_skill_manager_state(home, &manager_state)?;
+    }
+
+    scan_local_skills_from_home(home)
+}
+
+fn remove_local_skill_entries_on_disk(
+    input: RemoveLocalSkillEntriesInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录"))?;
+    remove_local_skill_entries_at_home(&home, input)
+}
+
+fn ignored_upload_path(relative_path: &Path) -> bool {
+    let segments = relative_path
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    if segments.iter().any(|segment| {
+        matches!(
+            segment.as_str(),
+            // Version control and operating-system metadata.
+            ".git"
+                | ".svn"
+                | ".hg"
+                | "__macosx"
+                // Local runtimes and dependency directories.
+                | ".venv"
+                | "venv"
+                | "node_modules"
+                | "bower_components"
+                | "jspm_packages"
+                | ".pnpm-store"
+                | ".npm"
+                // Python and test caches.
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".tox"
+                | ".nox"
+                | ".hypothesis"
+                | ".ipynb_checkpoints"
+                // Build-tool caches and reports.
+                | ".cache"
+                | ".parcel-cache"
+                | ".vite"
+                | ".turbo"
+                | ".nyc_output"
+                | "coverage"
+                | "htmlcov"
+                | "target"
+                // Editor settings.
+                | ".idea"
+                | ".vscode"
+                // Runtime output and temporary directories.
+                | "output"
+                | "outputs"
+                | "tmp"
+                | "temp"
+                | "logs"
+        )
+    }) || segments
+        .windows(2)
+        .any(|pair| pair[0] == ".yarn" && matches!(pair[1].as_str(), "cache" | "unplugged"))
+    {
+        return true;
+    }
+    let file_name = segments.last().map(String::as_str).unwrap_or_default();
+    matches!(
+        file_name,
+        ".ds_store"
+            | ".localized"
+            | ".appledouble"
+            | ".lsoverride"
+            | ".kocotree-skill.json"
+            | ".kocotree-managed-copy.json"
+            | "thumbs.db"
+            | "desktop.ini"
+            | ".coverage"
+            | ".eslintcache"
+            | ".stylelintcache"
+    ) || file_name.starts_with("._")
+        || file_name.starts_with(".coverage.")
+        || file_name.ends_with(".pyc")
+        || file_name.ends_with(".pyo")
+        || file_name.ends_with(".pyd")
+        || file_name.ends_with(".log")
+        || file_name.ends_with(".tmp")
+        || file_name.ends_with(".swp")
+        || file_name.ends_with(".tsbuildinfo")
+        || file_name.ends_with('~')
+}
+
+fn collect_upload_files(
+    root: &Path,
+    directory: &Path,
+    files: &mut Vec<(PathBuf, PathBuf)>,
+    total_size: &mut u64,
+) -> Result<(), InstallError> {
+    let entries =
+        fs::read_dir(directory).map_err(|error| io_error("读取本地 Skill 目录", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io_error("读取本地 Skill 文件", error))?;
+        let path = entry.path();
+        let relative_path = path.strip_prefix(root).map_err(|_| {
+            InstallError::new(
+                "LOCAL_SKILL_PACKAGE_FAILED",
+                "本地 Skill 中包含无法解析的文件路径",
+            )
+        })?;
+        if ignored_upload_path(relative_path) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| io_error("读取本地 Skill 文件信息", error))?;
+        if metadata.file_type().is_symlink() {
+            return Err(InstallError::with_details(
+                "INVALID_SKILL_PACKAGE",
+                "本地 Skill 中不能包含符号链接",
+                serde_json::json!({
+                    "path": relative_path.to_string_lossy(),
+                }),
+            ));
+        }
+        if metadata.is_dir() {
+            collect_upload_files(root, &path, files, total_size)?;
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        if files.len() >= MAX_FILE_COUNT {
+            return Err(InstallError::new(
+                "PACKAGE_TOO_LARGE",
+                format!("Skill 文件数量不能超过 {MAX_FILE_COUNT} 个"),
+            ));
+        }
+        *total_size = total_size.saturating_add(metadata.len());
+        if *total_size > MAX_UNCOMPRESSED_SIZE {
+            return Err(InstallError::new(
+                "PACKAGE_TOO_LARGE",
+                "Skill 文件总大小不能超过 500 MB",
+            ));
+        }
+        files.push((relative_path.to_path_buf(), path));
+    }
+    Ok(())
+}
+
+fn package_local_skill_on_disk(source_path: String) -> Result<Vec<u8>, InstallError> {
+    let root = PathBuf::from(source_path)
+        .canonicalize()
+        .map_err(|error| io_error("定位本地 Skill 本体", error))?;
+    if !root.is_dir() || !root.join("SKILL.md").is_file() {
+        return Err(InstallError::new(
+            "INVALID_SKILL_PACKAGE",
+            "选择的本地目录不是有效 Skill",
+        ));
+    }
+
+    let mut files = Vec::new();
+    let mut total_size = 0_u64;
+    collect_upload_files(&root, &root, &mut files, &mut total_size)?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let cursor = Cursor::new(Vec::new());
+    let mut writer = ZipWriter::new(cursor);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut content_entries = Vec::new();
+    let mut content_folders = HashSet::new();
+    for (relative_path, path) in files {
+        let archive_path = relative_path
+            .components()
+            .map(|component| {
+                component.as_os_str().to_str().ok_or_else(|| {
+                    InstallError::new(
+                        "INVALID_SKILL_PACKAGE",
+                        "本地 Skill 文件路径必须使用有效的 Unicode 字符",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .join("/");
+        writer.start_file(&archive_path, options).map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_PACKAGE_FAILED",
+                format!("创建 Skill ZIP 失败：{error}"),
+            )
+        })?;
+        let mut source =
+            File::open(&path).map_err(|error| io_error("读取本地 Skill 文件", error))?;
+        let mut file_digest = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        let mut file_size = 0_u64;
+        loop {
+            let bytes_read = source
+                .read(&mut buffer)
+                .map_err(|error| io_error("读取本地 Skill 文件", error))?;
+            if bytes_read == 0 {
+                break;
+            }
+            file_size = file_size.saturating_add(bytes_read as u64);
+            file_digest.update(&buffer[..bytes_read]);
+            writer
+                .write_all(&buffer[..bytes_read])
+                .map_err(|error| io_error("写入 Skill ZIP", error))?;
+        }
+        let file_hash = file_digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let path_segments = archive_path.split('/').collect::<Vec<_>>();
+        for index in 1..path_segments.len() {
+            content_folders.insert(path_segments[..index].join("/"));
+        }
+        content_entries.push(format!(
+            "FILE:{archive_path}:{file_hash}:{file_size}"
+        ));
+    }
+    content_entries.extend(
+        content_folders
+            .into_iter()
+            .map(|folder| format!("FOLDER:{folder}::0")),
+    );
+    content_entries.sort();
+    let canonical_content = content_entries.join("\n");
+    writer.set_comment(format!(
+        "kocotree-content-hash:sha256:{}",
+        sha256_hex(canonical_content.as_bytes())
+    ));
+    let bytes = writer
+        .finish()
+        .map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_PACKAGE_FAILED",
+                format!("完成 Skill ZIP 失败：{error}"),
+            )
+        })?
+        .into_inner();
+    if bytes.len() > MAX_PACKAGE_SIZE {
+        return Err(InstallError::new(
+            "PACKAGE_TOO_LARGE",
+            "压缩后的 Skill ZIP 不能超过 200 MB",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn read_skill_upload_source_on_disk(source_path: String) -> Result<Vec<u8>, InstallError> {
+    let source = PathBuf::from(&source_path);
+    let metadata = fs::metadata(&source)
+        .map_err(|error| io_error("读取拖入的 Skill 来源", error))?;
+    if metadata.is_dir() {
+        return package_local_skill_on_disk(source_path);
+    }
+    let is_zip = metadata.is_file()
+        && source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+    if !is_zip {
+        return Err(InstallError::new(
+            "INVALID_SKILL_PACKAGE",
+            "仅支持 Skill ZIP 或包含 SKILL.md 的文件夹",
+        ));
+    }
+    if metadata.len() > MAX_PACKAGE_SIZE as u64 {
+        return Err(InstallError::new(
+            "PACKAGE_TOO_LARGE",
+            "ZIP 不能超过 200 MB",
+        ));
+    }
+    fs::read(source).map_err(|error| io_error("读取 Skill ZIP", error))
+}
+
+fn record_local_skill_publication_on_disk(
+    input: RecordLocalSkillPublicationInput,
+) -> Result<(), InstallError> {
+    let source = PathBuf::from(&input.source_path)
+        .canonicalize()
+        .map_err(|error| io_error("定位本地 Skill 本体", error))?;
+    if !source.is_dir() {
+        return Err(InstallError::new(
+            "LOCAL_SKILL_METADATA_WRITE_FAILED",
+            "本地 Skill 本体目录不存在",
+        ));
+    }
+    let skill_md = fs::read_to_string(source.join("SKILL.md"))
+        .map_err(|error| io_error("读取本地 SKILL.md", error))?;
+    if parse_skill_name(&skill_md)? != input.skill_name {
+        return Err(InstallError::new(
+            "SKILL_NAME_MISMATCH",
+            "本地 Skill 名称与已发布的云端 Skill 不一致",
+        ));
+    }
+    let metadata = InstalledSkillMetadata {
+        schema_version: 1,
+        skill_id: input.skill_id,
+        version_id: input.version_id,
+        version: input.version,
+        skill_name: input.skill_name,
+        display_name: input.display_name,
+        display_description: input.display_description,
+        content_hash: input.content_hash,
+        installed_at: input.synced_at,
+        origin: Some("PUBLISHED".to_string()),
+    };
+    let bytes = serde_json::to_vec_pretty(&metadata).map_err(|error| {
+        InstallError::new(
+            "LOCAL_SKILL_METADATA_WRITE_FAILED",
+            format!("生成 Skill 云端关联失败：{error}"),
+        )
+    })?;
+    let home = dirs::home_dir()
+        .ok_or_else(|| InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录"))?;
+    let source_is_manager_owned = private_skills_root(&home)
+        .canonicalize()
+        .ok()
+        .is_some_and(|root| source.parent() == Some(root.as_path()));
+    if source_is_manager_owned {
+        return fs::write(source.join(INSTALL_METADATA_FILE), bytes)
+            .map_err(|error| io_error("保存 Skill 云端关联", error));
+    }
+
+    let publication_key = source.to_string_lossy().into_owned();
+    let mut manager_state = load_local_skill_manager_state(&home)?;
+    manager_state.publications.insert(publication_key, metadata);
+    save_local_skill_manager_state(&home, &manager_state)
+}
+
+fn clear_local_skill_publication_at_home(
+    home: &Path,
+    skill_id: &str,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    if skill_id.trim().is_empty() {
+        return Err(InstallError::new(
+            "LOCAL_SKILL_METADATA_CLEAR_FAILED",
+            "要清除的云端 Skill 编号不能为空",
+        ));
+    }
+
+    let private_root = private_skills_root(home);
+    match fs::read_dir(&private_root) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| io_error("读取 Skill 管理器仓库", error))?;
+                let metadata_path = entry.path().join(INSTALL_METADATA_FILE);
+                if !metadata_path.is_file() {
+                    continue;
+                }
+                let content = match fs::read_to_string(&metadata_path) {
+                    Ok(content) => content,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(io_error("读取本地 Skill 云端关联", error)),
+                };
+                let Ok(metadata) = serde_json::from_str::<InstalledSkillMetadata>(&content) else {
+                    continue;
+                };
+                if metadata.schema_version == 1 && metadata.skill_id == skill_id {
+                    fs::remove_file(&metadata_path)
+                        .map_err(|error| io_error("清除本地 Skill 云端关联", error))?;
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("读取 Skill 管理器仓库", error)),
+    }
+
+    let mut manager_state = load_local_skill_manager_state(home)?;
+    let previous_publication_count = manager_state.publications.len();
+    manager_state
+        .publications
+        .retain(|_, metadata| metadata.skill_id != skill_id);
+    if manager_state.publications.len() != previous_publication_count {
+        save_local_skill_manager_state(home, &manager_state)?;
+    }
+
+    scan_local_skills_from_home(home)
+}
+
+fn sync_local_skill_metadata_at_home(
+    home: &Path,
+    input: &SyncLocalSkillMetadataInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    if input.skill_id.trim().is_empty()
+        || input.display_name.trim().is_empty()
+        || input.display_description.trim().is_empty()
+    {
+        return Err(InstallError::new(
+            "LOCAL_SKILL_METADATA_SYNC_FAILED",
+            "云端 Skill 编号、展示名称和展示简介不能为空",
+        ));
+    }
+
+    let private_root = private_skills_root(home);
+    match fs::read_dir(&private_root) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| io_error("读取 Skill 管理器仓库", error))?;
+                let metadata_path = entry.path().join(INSTALL_METADATA_FILE);
+                if !metadata_path.is_file() {
+                    continue;
+                }
+                let content = match fs::read_to_string(&metadata_path) {
+                    Ok(content) => content,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(io_error("读取本地 Skill 云端关联", error)),
+                };
+                let Ok(mut metadata) = serde_json::from_str::<InstalledSkillMetadata>(&content)
+                else {
+                    continue;
+                };
+                if metadata.schema_version != 1
+                    || metadata.skill_id != input.skill_id
+                {
+                    continue;
+                }
+                if metadata.display_name == input.display_name
+                    && metadata.display_description == input.display_description
+                {
+                    continue;
+                }
+                metadata.display_name = input.display_name.clone();
+                metadata.display_description = input.display_description.clone();
+                let bytes = serde_json::to_vec_pretty(&metadata).map_err(|error| {
+                    InstallError::new(
+                        "LOCAL_SKILL_METADATA_SYNC_FAILED",
+                        format!("生成本地 Skill 云端关联失败：{error}"),
+                    )
+                })?;
+                fs::write(&metadata_path, bytes)
+                    .map_err(|error| io_error("同步本地 Skill 展示信息", error))?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("读取 Skill 管理器仓库", error)),
+    }
+
+    let mut manager_state = load_local_skill_manager_state(home)?;
+    let mut state_changed = false;
+    for metadata in manager_state.publications.values_mut() {
+        if metadata.schema_version == 1
+            && metadata.skill_id == input.skill_id
+        {
+            if metadata.display_name != input.display_name
+                || metadata.display_description != input.display_description
+            {
+                metadata.display_name = input.display_name.clone();
+                metadata.display_description = input.display_description.clone();
+                state_changed = true;
+            }
+        }
+    }
+    if state_changed {
+        save_local_skill_manager_state(home, &manager_state)?;
+    }
+
+    scan_local_skills_from_home(home)
+}
+
+fn sync_local_skill_metadata_on_disk(
+    input: SyncLocalSkillMetadataInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录"))?;
+    sync_local_skill_metadata_at_home(&home, &input)
+}
+
+fn clear_local_skill_publication_on_disk(
+    skill_id: String,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| InstallError::new("HOME_DIRECTORY_UNAVAILABLE", "无法获取当前用户主目录"))?;
+    clear_local_skill_publication_at_home(&home, &skill_id)
+}
+
+/** 读取拖入的 ZIP，或将指定本地 Skill 文件夹打包，并通过二进制 IPC 返回 ZIP 内容。 */
+#[tauri::command]
+pub async fn package_local_skill(
+    source_path: String,
+) -> Result<tauri::ipc::Response, InstallError> {
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || read_skill_upload_source_on_disk(source_path))
+            .await
+            .map_err(|error| {
+                InstallError::new(
+                    "LOCAL_SKILL_PACKAGE_FAILED",
+                    format!("读取本地 Skill 来源失败：{error}"),
+                )
+            })??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/** 发布成功后记录本地 Skill 对应的云端版本。 */
+#[tauri::command]
+pub async fn record_local_skill_publication(
+    input: RecordLocalSkillPublicationInput,
+) -> Result<(), InstallError> {
+    tauri::async_runtime::spawn_blocking(move || record_local_skill_publication_on_disk(input))
+        .await
+        .map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_METADATA_WRITE_FAILED",
+                format!("保存 Skill 云端关联失败：{error}"),
+            )
+        })?
+}
+
+/** 云端展示信息变更后更新本机保存的关联元数据，并返回最新扫描结果。 */
+#[tauri::command]
+pub async fn sync_local_skill_metadata(
+    input: SyncLocalSkillMetadataInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    tauri::async_runtime::spawn_blocking(move || sync_local_skill_metadata_on_disk(input))
+        .await
+        .map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_METADATA_SYNC_FAILED",
+                format!("同步本地 Skill 展示信息失败：{error}"),
+            )
+        })?
+}
+
+/** 云端 Skill 永久删除后解除本机发布关联，不删除 Skill 本体。 */
+#[tauri::command]
+pub async fn clear_local_skill_publication(
+    skill_id: String,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    tauri::async_runtime::spawn_blocking(move || clear_local_skill_publication_on_disk(skill_id))
+        .await
+        .map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_METADATA_CLEAR_FAILED",
+                format!("清除本地 Skill 云端关联失败：{error}"),
+            )
+        })?
+}
+
 /** 迁移旧版共享本体，并扫描私有仓库以及 Claude Code/Codex 生效目录。 */
 #[tauri::command]
 pub async fn scan_local_skills() -> Result<Vec<LocalSkillRecord>, InstallError> {
@@ -2212,6 +3656,31 @@ pub async fn scan_local_skills() -> Result<Vec<LocalSkillRecord>, InstallError> 
                 format!("扫描本地 Skill 失败：{error}"),
             )
         })?
+}
+
+/** 将 Agent 用户目录中的独立 Skill 安全迁移到 Kocotree 私有仓库。 */
+#[tauri::command]
+pub async fn adopt_local_skill(
+    input: AdoptLocalSkillInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    let record_id = input.record_id.clone();
+    info!("开始将 Agent Skill 设为可管理：record_id={record_id}");
+    let result = tauri::async_runtime::spawn_blocking(move || adopt_local_skill_on_disk(input))
+        .await
+        .map_err(|error| {
+            InstallError::new(
+                "LOCAL_SKILL_ADOPTION_FAILED",
+                format!("设置技能管理状态失败：{error}"),
+            )
+        })?;
+    match &result {
+        Ok(_) => info!("Agent Skill 已设为可管理：record_id={record_id}"),
+        Err(adoption_error) => error!(
+            "Agent Skill 设置管理失败：record_id={}, code={}, message={}",
+            record_id, adoption_error.code, adoption_error.message
+        ),
+    }
+    result
 }
 
 /** 通过创建或移除 Agent 专属目录连接，开启或彻底关闭指定 Agent 的 Skill。 */
@@ -2257,6 +3726,25 @@ pub async fn remove_local_skill(
     result
 }
 
+/** 将用户明确选择的扫描条目移到系统回收站；连接不会影响其源目录。 */
+#[tauri::command]
+pub async fn remove_local_skill_entries(
+    input: RemoveLocalSkillEntriesInput,
+) -> Result<Vec<LocalSkillRecord>, InstallError> {
+    info!(
+        "开始将本地 Skill 条目移到回收站：record_count={}",
+        input.record_ids.len()
+    );
+    tauri::async_runtime::spawn_blocking(move || remove_local_skill_entries_on_disk(input))
+        .await
+        .map_err(|error| {
+            InstallError::new(
+                "LOCAL_ENTRY_DELETE_FAILED",
+                format!("将本地 Skill 文件移到回收站失败：{error}"),
+            )
+        })?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2293,12 +3781,41 @@ mod tests {
             version: "1.0.0".to_string(),
             skill_name: skill_name.to_string(),
             display_name: skill_name.to_string(),
+            display_description: "测试安装流程".to_string(),
             content_hash: format!("sha256:{}", "1".repeat(64)),
             installed_at: "2026-01-01T00:00:00.000Z".to_string(),
             download_url: "data:application/zip;base64,".to_string(),
             package_sha256: format!("sha256:{}", sha256_hex(bytes)),
             force: false,
         }
+    }
+
+    fn mark_agent_installed(home: &Path, agent: &str) {
+        let command = home.join(".local").join("bin").join(agent);
+        fs::create_dir_all(command.parent().unwrap()).unwrap();
+        fs::write(command, "").unwrap();
+    }
+
+    #[test]
+    fn appx_probe_requires_the_official_codex_identity_and_success_exit_code() {
+        assert_eq!(CODEX_WINDOWS_PACKAGE_NAME, "OpenAI.Codex");
+        assert_eq!(
+            CODEX_WINDOWS_PACKAGE_FAMILY,
+            "OpenAI.Codex_2p2nqsd0c76g0",
+        );
+        assert!(appx_probe_exit_code_is_installed(Some(0)));
+        assert!(!appx_probe_exit_code_is_installed(Some(3)));
+        assert!(!appx_probe_exit_code_is_installed(Some(1)));
+        assert!(!appx_probe_exit_code_is_installed(None));
+    }
+
+    #[test]
+    fn upload_filter_excludes_python_cache_and_keeps_gitkeep() {
+        assert!(ignored_upload_path(Path::new(
+            "src/__pycache__/tool.cpython-313.pyc"
+        )));
+        assert!(ignored_upload_path(Path::new("cached.pyc")));
+        assert!(!ignored_upload_path(Path::new("empty/.gitkeep")));
     }
 
     #[test]
@@ -2459,16 +3976,15 @@ mod tests {
     #[test]
     fn uninstalls_platform_skill_and_managed_agent_connections() {
         let home = tempfile::tempdir().unwrap();
-        let claude_command = home.path().join(".local").join("bin").join("claude");
-        fs::create_dir_all(claude_command.parent().unwrap()).unwrap();
-        fs::write(claude_command, "").unwrap();
+        mark_agent_installed(home.path(), "claude");
+        mark_agent_installed(home.path(), "codex");
         let bytes = create_package("test-skill", None);
         let skills_root = private_skills_root(home.path());
         install_package_bytes(
             &input_for("test-skill", &bytes),
             &bytes,
             &skills_root,
-            &home.path().join(".skills-manager").join("backups"),
+            &private_backups_root(home.path()),
         )
         .unwrap();
         let source = skills_root.join("test-skill");
@@ -2528,7 +4044,7 @@ mod tests {
             &input_for("test-skill", &bytes),
             &bytes,
             &skills_root,
-            &home.path().join(".skills-manager").join("backups"),
+            &private_backups_root(home.path()),
         )
         .unwrap();
         let source = skills_root.join("test-skill");
@@ -2559,85 +4075,9 @@ mod tests {
     }
 
     #[test]
-    fn enabling_migrates_a_shared_skill_and_rebuilds_its_agent_link() {
-        let home = tempfile::tempdir().unwrap();
-        let source = shared_skills_root(home.path()).join("test-skill");
-        let private_source = private_skills_root(home.path()).join("test-skill");
-        let codex_link = home.path().join(".codex").join("skills").join("test-skill");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(
-            source.join("SKILL.md"),
-            "---\nname: test-skill\ndescription: test\n---\n",
-        )
-        .unwrap();
-        fs::create_dir_all(codex_link.parent().unwrap()).unwrap();
-        create_managed_directory_link(&source, &codex_link).unwrap();
-
-        set_local_skill_enabled_at_home(
-            home.path(),
-            SetLocalSkillEnabledInput {
-                skill_name: "test-skill".to_string(),
-                source_path: source.to_string_lossy().into_owned(),
-                agent: "codex".to_string(),
-                enabled: true,
-            },
-        )
-        .unwrap();
-
-        assert!(!source.exists());
-        assert!(private_source.join("SKILL.md").is_file());
-        assert_eq!(
-            codex_link.canonicalize().unwrap(),
-            private_source.canonicalize().unwrap()
-        );
-        let state = load_local_skill_manager_state(home.path()).unwrap();
-        assert!(state
-            .assignments
-            .get("codex")
-            .is_some_and(|skills| skills.iter().any(|name| name == "test-skill")));
-        assert!(!state.legacy_sources.contains_key("test-skill"));
-    }
-
-    #[test]
-    fn disabling_after_migration_preserves_the_private_skill() {
-        let home = tempfile::tempdir().unwrap();
-        let shared_source = shared_skills_root(home.path()).join("test-skill");
-        let private_source = private_skills_root(home.path()).join("test-skill");
-        let codex_link = home.path().join(".codex").join("skills").join("test-skill");
-        fs::create_dir_all(&shared_source).unwrap();
-        fs::write(
-            shared_source.join("SKILL.md"),
-            "---\nname: test-skill\ndescription: test\n---\n",
-        )
-        .unwrap();
-        fs::create_dir_all(codex_link.parent().unwrap()).unwrap();
-        create_managed_directory_link(&shared_source, &codex_link).unwrap();
-
-        let records = set_local_skill_enabled_at_home(
-            home.path(),
-            SetLocalSkillEnabledInput {
-                skill_name: "test-skill".to_string(),
-                source_path: shared_source.to_string_lossy().into_owned(),
-                agent: "codex".to_string(),
-                enabled: false,
-            },
-        )
-        .unwrap();
-
-        assert!(!shared_source.exists());
-        assert!(private_source.join("SKILL.md").is_file());
-        assert!(matches!(
-            fs::symlink_metadata(&codex_link),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        ));
-        assert!(!records
-            .iter()
-            .any(|record| record.location == "CODEX" && record.skill_name == "test-skill"));
-    }
-
-    #[test]
     fn enabling_still_refuses_a_link_to_an_unknown_location() {
         let home = tempfile::tempdir().unwrap();
+        mark_agent_installed(home.path(), "codex");
         let source = private_skills_root(home.path()).join("test-skill");
         let unknown_source = home.path().join("other").join("test-skill");
         let codex_link = home.path().join(".codex").join("skills").join("test-skill");
@@ -2672,31 +4112,6 @@ mod tests {
     }
 
     #[test]
-    fn migration_refuses_to_overwrite_a_private_skill() {
-        let home = tempfile::tempdir().unwrap();
-        let shared_source = shared_skills_root(home.path()).join("test-skill");
-        let private_source = private_skills_root(home.path()).join("test-skill");
-        fs::create_dir_all(&shared_source).unwrap();
-        fs::create_dir_all(&private_source).unwrap();
-        fs::write(
-            shared_source.join("SKILL.md"),
-            "---\nname: test-skill\ndescription: shared\n---\n",
-        )
-        .unwrap();
-        fs::write(
-            private_source.join("SKILL.md"),
-            "---\nname: test-skill\ndescription: private\n---\n",
-        )
-        .unwrap();
-
-        let error = migrate_shared_skills_to_private_store(home.path()).unwrap_err();
-
-        assert_eq!(error.code, "LOCAL_SKILL_MIGRATION_CONFLICT");
-        assert!(shared_source.join("SKILL.md").is_file());
-        assert!(private_source.join("SKILL.md").is_file());
-    }
-
-    #[test]
     fn uninstall_refuses_an_unmanaged_private_skill() {
         let home = tempfile::tempdir().unwrap();
         let source = private_skills_root(home.path()).join("test-skill");
@@ -2723,6 +4138,7 @@ mod tests {
     #[test]
     fn codex_toggle_only_changes_the_managed_connection() {
         let home = tempfile::tempdir().unwrap();
+        mark_agent_installed(home.path(), "codex");
         let source = private_skills_root(home.path()).join("test-skill");
         fs::create_dir_all(&source).unwrap();
         fs::write(
@@ -2792,6 +4208,48 @@ mod tests {
     }
 
     #[test]
+    fn external_skill_toggle_only_changes_the_agent_entry() {
+        let home = tempfile::tempdir().unwrap();
+        mark_agent_installed(home.path(), "codex");
+        let source = external_skills_manager_root(home.path()).join("test-skill");
+        let codex_entry = home.path().join(".codex").join("skills").join("test-skill");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: test-skill\ndescription: external\n---\n",
+        )
+        .unwrap();
+        fs::write(source.join("keep.txt"), "keep").unwrap();
+        let input = |enabled| SetLocalSkillEnabledInput {
+            skill_name: "test-skill".to_string(),
+            source_path: source.to_string_lossy().into_owned(),
+            agent: "codex".to_string(),
+            enabled,
+        };
+
+        let enabled_records = set_local_skill_enabled_at_home(home.path(), input(true)).unwrap();
+
+        assert!(enabled_records.iter().any(|record| {
+            record.location == "CODEX"
+                && record.skill_name == "test-skill"
+                && PathBuf::from(&record.resolved_path) == source.canonicalize().unwrap()
+        }));
+        assert_eq!(
+            codex_entry.canonicalize().unwrap(),
+            source.canonicalize().unwrap()
+        );
+
+        set_local_skill_enabled_at_home(home.path(), input(false)).unwrap();
+
+        assert_eq!(fs::read_to_string(source.join("keep.txt")).unwrap(), "keep");
+        assert!(source.join("SKILL.md").is_file());
+        assert!(matches!(
+            fs::symlink_metadata(codex_entry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
+
+    #[test]
     fn managed_copy_is_grouped_with_its_source_and_removed_safely() {
         let home = tempfile::tempdir().unwrap();
         let source = private_skills_root(home.path()).join("test-skill");
@@ -2850,6 +4308,33 @@ mod tests {
         assert!(!target.exists());
         let state = fs::read_to_string(state_path).unwrap();
         assert!(!state.contains("codex:test-skill"));
+    }
+
+    #[test]
+    fn copies_legacy_manager_state_without_removing_the_old_file() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy_state_path = legacy_local_skill_manager_state_path(home.path());
+        fs::create_dir_all(legacy_state_path.parent().unwrap()).unwrap();
+        fs::write(
+            &legacy_state_path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schemaVersion": 1,
+                "assignments": {
+                    "codex": ["test-skill"]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let state = load_local_skill_manager_state(home.path()).unwrap();
+
+        assert_eq!(
+            state.assignments.get("codex"),
+            Some(&vec!["test-skill".to_string()])
+        );
+        assert!(legacy_state_path.is_file());
+        assert!(local_skill_manager_state_path(home.path()).is_file());
     }
 
     #[test]

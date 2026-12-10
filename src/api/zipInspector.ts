@@ -2,9 +2,9 @@ import JSZip, { type JSZipObject } from "jszip";
 import { parse as parseYaml } from "yaml";
 import { SkillApiError, type SkillFileEntryDto } from "./contracts";
 
-const MAX_FILE_COUNT = 2_000;
-const MAX_TREE_ENTRY_COUNT = 5_000;
-const MAX_UNCOMPRESSED_SIZE = 200 * 1024 * 1024;
+const MAX_FILE_COUNT = 5_000;
+const MAX_TREE_ENTRY_COUNT = 10_000;
+const MAX_UNCOMPRESSED_SIZE = 500 * 1024 * 1024;
 const MAX_PREVIEW_SIZE = 1024 * 1024;
 const SKILL_MD_NAME = "SKILL.md";
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -74,15 +74,19 @@ function validateArchivePath(path: string): string {
   return segments.join("/");
 }
 
-function isIgnoredSystemPath(path: string): boolean {
-  const segments = path.split("/");
-  const fileName = segments[segments.length - 1]?.toLocaleLowerCase() ?? "";
-  return segments.includes("__MACOSX")
+export function isIgnoredUploadPath(path: string): boolean {
+  const segments = path.split("/").map((segment) => segment.toLocaleLowerCase());
+  const fileName = segments[segments.length - 1] ?? "";
+  return segments.includes("__macosx")
+    || segments.includes("__pycache__")
     || fileName === ".ds_store"
     || fileName === ".kocotree-skill.json"
+    || fileName === ".kocotree-managed-copy.json"
     || fileName === "thumbs.db"
     || fileName === "desktop.ini"
-    || fileName.startsWith("._");
+    || fileName.startsWith("._")
+    || fileName.endsWith(".pyc")
+    || fileName.endsWith(".pyo");
 }
 
 function isSymbolicLink(entry: JSZipObject): boolean {
@@ -107,7 +111,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseSkillFrontmatter(skillMd: string): { skillName: string; skillDescription: string } {
+export function parseSkillFrontmatter(skillMd: string): { skillName: string; skillDescription: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(skillMd);
   if (!match) {
     return invalidPackage("SKILL.md 缺少合法的 YAML frontmatter");
@@ -179,10 +183,10 @@ export async function inspectSkillZip(buffer: ArrayBuffer): Promise<ZipInspectio
       originalPath: validateArchivePath(getOriginalPath(entry)),
     }));
   const ignoredSystemPaths = validatedEntries
-    .filter(({ originalPath }) => isIgnoredSystemPath(originalPath))
+    .filter(({ originalPath }) => isIgnoredUploadPath(originalPath))
     .map(({ entry }) => entry.name);
   const safeEntries = validatedEntries
-    .filter(({ originalPath }) => !isIgnoredSystemPath(originalPath));
+    .filter(({ originalPath }) => !isIgnoredUploadPath(originalPath));
 
   if (safeEntries.some(({ entry }) => isSymbolicLink(entry))) {
     return invalidPackage("ZIP 不能包含符号链接或其他链接文件");
@@ -253,7 +257,7 @@ export async function inspectSkillZip(buffer: ArrayBuffer): Promise<ZipInspectio
   }
 
   if (totalUncompressedSize > MAX_UNCOMPRESSED_SIZE) {
-    throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 解压后的总大小不能超过 200 MB");
+    throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 解压后的总大小不能超过 500 MB");
   }
   if (directoryPaths.size + fileEntries.length > MAX_TREE_ENTRY_COUNT) {
     throw new SkillApiError("PACKAGE_TOO_LARGE", `ZIP 文件树不能超过 ${MAX_TREE_ENTRY_COUNT} 个条目`);
@@ -268,7 +272,7 @@ export async function inspectSkillZip(buffer: ArrayBuffer): Promise<ZipInspectio
       ? bytes.byteLength
       : 0;
     if (totalUncompressedSize > MAX_UNCOMPRESSED_SIZE) {
-      throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 解压后的总大小不能超过 200 MB");
+      throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 解压后的总大小不能超过 500 MB");
     }
     const fileHash = await digestHex(toArrayBuffer(bytes));
     fileEntry.sha256 = `sha256:${fileHash}`;

@@ -15,3 +15,5 @@ export const skillApi = new HttpSkillApi();
 export const usesRealInstaller = isTauri();
 export const localSkillService = new TauriInstaller();
 export const installer = localSkillService;
+
+export const departmentPacksApi = skillApi.departmentPacks;

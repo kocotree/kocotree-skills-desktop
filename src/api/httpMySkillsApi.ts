@@ -1,6 +1,8 @@
 import type {
   DeleteSkillResultDto,
+  DeleteSkillVersionResultDto,
   ListMySkillsQuery,
+  PublishTargetResolutionDto,
   SkillPageDto,
 } from "./contracts";
 import type { AuthenticatedHttpClient } from "./httpClient";
@@ -30,9 +32,30 @@ export class HttpMySkillsApi {
     );
   }
 
+  resolvePublishTarget(
+    skillName: string,
+  ): Promise<PublishTargetResolutionDto> {
+    const params = new URLSearchParams({ skillName });
+    return this.http.request<PublishTargetResolutionDto>(
+      `/api/users/me/skills/publish-target?${params.toString()}`,
+    );
+  }
+
   deleteSkill(skillId: string): Promise<DeleteSkillResultDto> {
     return this.http.request<DeleteSkillResultDto>(
       `/api/skills/${encodeURIComponent(skillId)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  deleteSkillVersion(
+    skillId: string,
+    versionId: string,
+  ): Promise<DeleteSkillVersionResultDto> {
+    return this.http.request<DeleteSkillVersionResultDto>(
+      `/api/skills/${encodeURIComponent(skillId)}/versions/${encodeURIComponent(versionId)}`,
       {
         method: "DELETE",
       },

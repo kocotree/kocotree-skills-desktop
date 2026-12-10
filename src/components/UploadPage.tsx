@@ -1,25 +1,40 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import JSZip from "jszip";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { Button, Tooltip } from "./ui";
 import {
+  inspectPreparedLocalSkillPackage,
+  localSkillService,
   parseSkillPackage,
   parseSkillFolder,
   skillApi,
   SkillApiError,
-  type ParsedSkillPackage,
+  usesRealInstaller,
+  type PreparedSkillUpload,
   type SkillDetailDto,
   type SkillSummaryDto,
   type SkillPackageInspection,
   type TagDto,
+  type BusinessScenarioDto,
   type UserDto,
 } from "../api";
+import { nextDateSkillVersion } from "../api/skillVersion";
 import { AppIcon } from "./AppIcon";
 import { mergeTagNames, parseTagNames } from "./tagNames";
 
 interface UploadPageProps {
   targetSkill: SkillSummaryDto | null;
+  initialPackage: PreparedSkillUpload | null;
   currentUser: UserDto;
   onCancel: () => void;
-  onPublished: (skill: SkillDetailDto) => void;
+  onPublished: (skill: SkillDetailDto) => void | Promise<void>;
   onSwitchToCreate: () => void;
 }
 
@@ -30,12 +45,67 @@ const folderInputAttributes = {
   webkitdirectory: "",
 };
 
-// Tag 选择暂时不在上传页展示，保留完整实现便于后续恢复。
-const showTagSelection = false;
+interface DroppedFileSystemEntry {
+  isFile: boolean;
+  isDirectory: boolean;
+  fullPath: string;
+  file: (
+    onSuccess: (file: File) => void,
+    onError?: (error: DOMException) => void,
+  ) => void;
+  createReader: () => {
+    readEntries: (
+      onSuccess: (entries: DroppedFileSystemEntry[]) => void,
+      onError?: (error: DOMException) => void,
+    ) => void;
+  };
+}
 
-function nextPatchVersion(version: string): string {
-  const [major = "1", minor = "0", patch = "0"] = version.split(/[+-]/)[0].split(".");
-  return `${major}.${minor}.${Number(patch) + 1}`;
+function droppedEntry(item: DataTransferItem): DroppedFileSystemEntry | null {
+  const entry = (item as DataTransferItem & {
+    webkitGetAsEntry?: () => DroppedFileSystemEntry | null;
+  }).webkitGetAsEntry?.();
+  return (entry as DroppedFileSystemEntry | null | undefined) ?? null;
+}
+
+function readDroppedFile(entry: DroppedFileSystemEntry): Promise<File> {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+
+async function readDroppedDirectory(
+  entry: DroppedFileSystemEntry,
+): Promise<DroppedFileSystemEntry[]> {
+  const reader = entry.createReader();
+  const entries: DroppedFileSystemEntry[] = [];
+  while (true) {
+    const batch = await new Promise<DroppedFileSystemEntry[]>((resolve, reject) =>
+      reader.readEntries(resolve, reject)
+    );
+    if (batch.length === 0) return entries;
+    entries.push(...batch);
+  }
+}
+
+async function collectDroppedFolderFiles(
+  entry: DroppedFileSystemEntry,
+): Promise<File[]> {
+  if (entry.isFile) {
+    const file = await readDroppedFile(entry);
+    Object.defineProperty(file, "webkitRelativePath", {
+      configurable: true,
+      value: entry.fullPath.replace(/^\/+/, ""),
+    });
+    return [file];
+  }
+  if (!entry.isDirectory) return [];
+  const children = await readDroppedDirectory(entry);
+  const nestedFiles = await Promise.all(children.map(collectDroppedFolderFiles));
+  return nestedFiles.flat();
+}
+
+function droppedPathName(path: string): string {
+  const segments = path.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] || "Skill";
 }
 
 /**
@@ -49,27 +119,50 @@ function nextPatchVersion(version: string): string {
  */
 export function UploadPage({
   targetSkill,
+  initialPackage,
   currentUser,
   onCancel,
   onPublished,
   onSwitchToCreate,
 }: UploadPageProps) {
-  const [fileName, setFileName] = useState("");
-  const [selectedSourceType, setSelectedSourceType] = useState<UploadSourceType | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [inspection, setInspection] = useState<SkillPackageInspection | null>(null);
+  const [fileName, setFileName] = useState(
+    initialPackage?.inspection.originalFileName ?? "",
+  );
+  const [selectedSourceType, setSelectedSourceType] = useState<UploadSourceType | null>(
+    initialPackage ? "folder" : null,
+  );
+  const [selectedFile, setSelectedFile] = useState<File | null>(
+    initialPackage?.uploadFile ?? null,
+  );
+  const [inspection, setInspection] = useState<SkillPackageInspection | null>(
+    initialPackage?.inspection ?? null,
+  );
   const [availableTags, setAvailableTags] = useState<TagDto[]>([]);
+  const [businessScenarios, setBusinessScenarios] = useState<BusinessScenarioDto[]>([]);
+  const [selectedBusinessScenarioIds, setSelectedBusinessScenarioIds] = useState<string[]>([]);
+  const [scenarioSuggestionState, setScenarioSuggestionState] = useState<"idle" | "loading" | "ready" | "failed">("idle");
+  const scenarioSuggestionKey = useRef<File | null>(null);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [newTagNames, setNewTagNames] = useState<string[]>([]);
   const [newTagDraft, setNewTagDraft] = useState("");
   const [newTagInputVisible, setNewTagInputVisible] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [displayDescription, setDisplayDescription] = useState("");
-  const [version, setVersion] = useState(targetSkill ? nextPatchVersion(targetSkill.currentVersion.version) : "1.0.0");
+  const [translationState, setTranslationState] = useState<
+    "idle" | "translating" | "translated" | "failed"
+  >("idle");
+  const translationRequestId = useRef(0);
+  const [version, setVersion] = useState(() =>
+    nextDateSkillVersion(targetSkill?.currentVersion.version),
+  );
   const [changelog, setChangelog] = useState("");
   const [inspecting, setInspecting] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const dropzoneRef = useRef<HTMLDivElement | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [forkSource, setForkSource] = useState<SkillSummaryDto | null>(null);
   const [duplicateConflicts, setDuplicateConflicts] = useState<Array<{ id: string; displayName: string; skillName: string }>>([]);
 
@@ -77,26 +170,41 @@ export function UploadPage({
     skillApi.listTags().then(setAvailableTags).catch((reason: unknown) => {
       console.error("[KocotreeSkills] 上传页 Tag 加载失败", reason);
     });
+    skillApi.listBusinessScenarios().then(setBusinessScenarios).catch((reason: unknown) => {
+      console.error("[KocotreeSkills] 业务场景加载失败", reason);
+    });
   }, []);
 
   useEffect(() => {
-    setVersion(targetSkill ? nextPatchVersion(targetSkill.currentVersion.version) : "1.0.0");
-    setChangelog(targetSkill ? "" : "首次发布");
+    setVersion(nextDateSkillVersion(targetSkill?.currentVersion.version));
+    setChangelog("");
     setNewTagNames([]);
     setNewTagDraft("");
     setNewTagInputVisible(false);
     setError("");
     setDuplicateConflicts([]);
+    setSelectedTagIds(targetSkill?.tags.map((tag) => tag.id) ?? []);
+    setSelectedBusinessScenarioIds(targetSkill?.businessScenarios.map((scenario) => scenario.id) ?? []);
+    setScenarioSuggestionState("idle");
     if (targetSkill) {
       setDisplayName(targetSkill.displayName);
       setDisplayDescription(targetSkill.displayDescription);
-      setSelectedTagIds(targetSkill.tags.map((tag) => tag.id));
     }
     if (!targetSkill && inspection) {
       setDisplayName(inspection.skillName);
       setDisplayDescription(inspection.skillDescription);
+      const requestId = ++translationRequestId.current;
+      void translateMetadata(inspection, requestId);
+    } else {
+      setTranslationState("idle");
     }
   }, [inspection, targetSkill]);
+
+  useEffect(() => {
+    if (targetSkill || !inspection || !selectedFile || scenarioSuggestionKey.current === selectedFile) return;
+    scenarioSuggestionKey.current = selectedFile;
+    void suggestScenarios(selectedFile);
+  }, [inspection, selectedFile, targetSkill]);
 
   /**
    * 功能说明：解析用户选择的 ZIP 或文件夹，并将可上传文件与只读包信息保存在页面状态中。
@@ -108,13 +216,15 @@ export function UploadPage({
   async function inspectSource(
     sourceName: string,
     sourceType: UploadSourceType,
-    parse: () => Promise<ParsedSkillPackage>,
+    parse: () => Promise<PreparedSkillUpload>,
   ): Promise<void> {
+    translationRequestId.current += 1;
     setFileName(sourceName);
     setSelectedSourceType(sourceType);
     setSelectedFile(null);
     setInspection(null);
     setError("");
+    setTranslationState("idle");
     setInspecting(true);
     console.info("[KocotreeSkills] 开始解析 Skill 上传来源", {
       sourceName,
@@ -140,6 +250,59 @@ export function UploadPage({
     }
   }
 
+  async function suggestScenarios(file: File): Promise<void> {
+    setScenarioSuggestionState("loading");
+    try {
+      const zip = await JSZip.loadAsync(file);
+      const parts: string[] = [];
+      for (const name of Object.keys(zip.files)) {
+        if (/(^|\/)SKILL\.md$/i.test(name) || /(^|\/)README(?:\.md)?$/i.test(name)) {
+          parts.push(await zip.files[name].async("text"));
+        }
+      }
+      if (!parts.length) {
+        setScenarioSuggestionState("failed");
+        return;
+      }
+      const result = await skillApi.suggestBusinessScenarios(parts.join("\n\n").slice(0, 20000));
+      const content = parts.join("\n").toLocaleLowerCase();
+      const scenarios = businessScenarios.length ? businessScenarios : await skillApi.listBusinessScenarios();
+      const fallbackIds = scenarios
+        .filter((scenario) => `${scenario.name} ${scenario.description}`.split(/[，。；、\s]+/).some((term) => term.length >= 2 && content.includes(term.toLocaleLowerCase())))
+        .slice(0, 3)
+        .map((scenario) => scenario.id);
+      const availableIds = new Set(scenarios.map((scenario) => scenario.id));
+      const ids = (result.scenarioIds.length ? result.scenarioIds : fallbackIds).filter((id) => availableIds.has(id)).slice(0, 3);
+      setSelectedBusinessScenarioIds((current) => current.length ? current : ids);
+      setScenarioSuggestionState(ids.length ? "ready" : "failed");
+    } catch (reason) {
+      console.warn("[KocotreeSkills] AI 业务场景预选失败，保留手动选择", reason);
+      setScenarioSuggestionState("failed");
+    }
+  }
+
+  /** 使用服务端 DeepSeek 快速模式生成可编辑的中文展示信息。 */
+  async function translateMetadata(
+    source: SkillPackageInspection,
+    requestId = translationRequestId.current,
+  ): Promise<void> {
+    setTranslationState("translating");
+    try {
+      const translated = await skillApi.translateSkillMetadata({
+        skillName: source.skillName,
+        skillDescription: source.skillDescription,
+      });
+      if (requestId !== translationRequestId.current) return;
+      setDisplayName(translated.displayName);
+      setDisplayDescription(translated.displayDescription);
+      setTranslationState("translated");
+    } catch (reason) {
+      if (requestId !== translationRequestId.current) return;
+      console.error("[KocotreeSkills] Skill 展示信息翻译失败", reason);
+      setTranslationState("failed");
+    }
+  }
+
   async function inspectFile(file: File): Promise<void> {
     await inspectSource(
       file.name,
@@ -156,6 +319,135 @@ export function UploadPage({
       "folder",
       () => parseSkillFolder(files),
     );
+  }
+
+  async function inspectDroppedPath(path: string): Promise<void> {
+    const sourceName = droppedPathName(path);
+    const isZip = sourceName.toLocaleLowerCase().endsWith(".zip");
+    await inspectSource(
+      sourceName,
+      isZip ? "zip" : "folder",
+      async () => {
+        const packagedFile = await localSkillService.packageSkill(
+          path,
+          sourceName.replace(/\.zip$/i, ""),
+        );
+        return isZip
+          ? parseSkillPackage(packagedFile)
+          : inspectPreparedLocalSkillPackage(packagedFile);
+      },
+    );
+  }
+
+  async function inspectNativeDrop(paths: string[]): Promise<void> {
+    if (paths.length !== 1) {
+      setError("一次只能拖入一个 Skill ZIP 或文件夹");
+      return;
+    }
+    try {
+      await inspectDroppedPath(paths[0]);
+    } catch (reason) {
+      console.error("[KocotreeSkills] 拖拽 Skill 来源失败", reason);
+      setError(
+        reason instanceof SkillApiError
+          ? reason.message
+          : "仅支持一个 Skill ZIP 或包含 SKILL.md 的文件夹",
+      );
+    }
+  }
+
+  async function inspectBrowserDrop(
+    dataTransfer: DataTransfer,
+  ): Promise<void> {
+    const fileItems = Array.from(dataTransfer.items).filter(
+      (item) => item.kind === "file",
+    );
+    if (fileItems.length !== 1) {
+      setError("一次只能拖入一个 Skill ZIP 或文件夹");
+      return;
+    }
+    const entry = droppedEntry(fileItems[0]);
+    if (entry?.isDirectory) {
+      const files = await collectDroppedFolderFiles(entry);
+      if (files.length === 0) {
+        setError("拖入的文件夹中没有可上传的文件");
+        return;
+      }
+      await inspectFolder(files);
+      return;
+    }
+    const file = dataTransfer.files[0];
+    if (!file || !file.name.toLocaleLowerCase().endsWith(".zip")) {
+      setError("仅支持 Skill ZIP 或包含 SKILL.md 的文件夹");
+      return;
+    }
+    await inspectFile(file);
+  }
+
+  function nativeDropInside(position: { x: number; y: number }): boolean {
+    const element = dropzoneRef.current;
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return false;
+    const scale = window.devicePixelRatio || 1;
+    const x = position.x / scale;
+    const y = position.y / scale;
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  useEffect(() => {
+    if (!usesRealInstaller) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview().onDragDropEvent((event) => {
+      const payload = event.payload;
+      if (payload.type === "leave") {
+        setDragActive(false);
+        return;
+      }
+      const inside = nativeDropInside(payload.position);
+      if (payload.type === "drop") {
+        setDragActive(false);
+        if (inside && !inspecting && !publishing) {
+          void inspectNativeDrop(payload.paths);
+        }
+        return;
+      }
+      setDragActive(inside && !inspecting && !publishing);
+    }).then((stopListening) => {
+      if (disposed) stopListening();
+      else unlisten = stopListening;
+    }).catch((reason: unknown) => {
+      console.error("[KocotreeSkills] 注册文件拖拽监听失败", reason);
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [inspecting, publishing]);
+
+  function handleBrowserDrag(event: ReactDragEvent<HTMLDivElement>): void {
+    if (usesRealInstaller || inspecting || publishing) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDragActive(true);
+  }
+
+  function handleBrowserDragLeave(event: ReactDragEvent<HTMLDivElement>): void {
+    const nextTarget = event.relatedTarget;
+    if (!(nextTarget instanceof Node) || !event.currentTarget.contains(nextTarget)) {
+      setDragActive(false);
+    }
+  }
+
+  function handleBrowserDrop(event: ReactDragEvent<HTMLDivElement>): void {
+    if (usesRealInstaller || inspecting || publishing) return;
+    event.preventDefault();
+    setDragActive(false);
+    void inspectBrowserDrop(event.dataTransfer).catch((reason: unknown) => {
+      console.error("[KocotreeSkills] 浏览器拖拽 Skill 来源失败", reason);
+      setError(reason instanceof SkillApiError ? reason.message : "Skill 解析失败，请重新拖入");
+    });
   }
 
   function toggleTag(tagId: string): void {
@@ -196,6 +488,134 @@ export function UploadPage({
     setError("");
   }
 
+  function renderTagSelection(legend: string) {
+    return (
+      <fieldset className="tag-field field-wide" aria-required="false">
+        <legend>{legend}</legend>
+        <div>
+          {availableTags.map((tag) => (
+            <button
+              className={selectedTagIds.includes(tag.id) ? "source-chip active" : "source-chip"}
+              type="button"
+              aria-pressed={selectedTagIds.includes(tag.id)}
+              key={tag.id}
+              onClick={() => toggleTag(tag.id)}
+            >
+              {tag.name}
+            </button>
+          ))}
+          {newTagNames.map((name) => (
+            <span className="tag-created-chip" key={name}>
+              {name}
+              <button
+                type="button"
+                aria-label={`删除新 Tag：${name}`}
+                onClick={() => {
+                  setNewTagNames((items) => items.filter((item) => item !== name));
+                  setError("");
+                }}
+              >
+                <AppIcon name="close" size={12} />
+              </button>
+            </span>
+          ))}
+          {newTagInputVisible ? (
+            <span className="tag-create-editor">
+              <input
+                className="tag-create-input"
+                autoFocus
+                aria-label="创建新 Tag"
+                value={newTagDraft}
+                onChange={(event) => {
+                  setNewTagDraft(event.currentTarget.value);
+                  setError("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitNewTagDraft();
+                  }
+                  if (event.key === "Escape") {
+                    setNewTagDraft("");
+                    setNewTagInputVisible(false);
+                  }
+                }}
+                placeholder="输入后按回车添加"
+              />
+              <Tooltip content="取消创建新 Tag">
+                <button
+                  className="tag-create-cancel-button"
+                  type="button"
+                  aria-label="取消创建新 Tag"
+                  onClick={() => {
+                    setNewTagDraft("");
+                    setNewTagInputVisible(false);
+                  }}
+                >
+                  <AppIcon name="close" size={14} />
+                </button>
+              </Tooltip>
+            </span>
+          ) : (
+            <Tooltip content="创建新 Tag">
+              <button
+                className="tag-create-button"
+                type="button"
+                aria-label="创建新 Tag"
+                onClick={() => setNewTagInputVisible(true)}
+              >
+                <AppIcon name="plus" size={15} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      </fieldset>
+    );
+  }
+
+  function renderBusinessScenarioSelection(): ReactNode {
+    return (
+      <fieldset className="tag-field field-wide" aria-required="false">
+        <legend>
+          <span className="field-label-row">
+            <span>业务场景（可选，最多 3 个）</span>
+            {scenarioSuggestionState !== "idle" && (
+              <small className={`translation-inline-status${scenarioSuggestionState === "failed" ? " is-failed" : ""}`} role="status">
+                {scenarioSuggestionState === "loading" ? "AI 分析中…" : scenarioSuggestionState === "failed" ? "AI 暂无建议，请手动选择" : "AI 已预选，可编辑"}
+              </small>
+            )}
+          </span>
+        </legend>
+        <div className="scenario-chip-list">
+          {businessScenarios.map((scenario) => {
+            const selected = selectedBusinessScenarioIds.includes(scenario.id);
+            return (
+              <button
+                className={selected ? "source-chip active" : "source-chip"}
+                type="button"
+                aria-pressed={selected}
+                key={scenario.id}
+                onClick={() => {
+                  setSelectedBusinessScenarioIds((current) => {
+                    if (current.includes(scenario.id)) return current.filter((id) => id !== scenario.id);
+                    if (current.length >= 3) {
+                      setError("每个 Skill 最多选择 3 个业务场景");
+                      return current;
+                    }
+                    setError("");
+                    return [...current, scenario.id];
+                  });
+                }}
+              >
+                {scenario.name}
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+    );
+  }
+
   /**
    * 功能说明：根据当前模式提交创建请求或新版本发布请求。
    * @param event - React 表单提交事件。
@@ -234,6 +654,7 @@ export function UploadPage({
           changelog,
           tagIds: selectedTagIds,
           newTagNames,
+          businessScenarioIds: selectedBusinessScenarioIds,
           forkedFromSkillId: forkSource?.id,
           forkedFromVersionId: forkSource?.currentVersion.id,
           confirmDuplicateDisplayName,
@@ -243,7 +664,7 @@ export function UploadPage({
         skillId: result.id,
         version: result.currentVersion.version,
       });
-      onPublished(result);
+      await onPublished(result);
     } catch (reason) {
       console.error("[KocotreeSkills] Skill 发布失败", reason);
       if (reason instanceof SkillApiError && reason.code === "DISPLAY_NAME_CONFIRMATION_REQUIRED") {
@@ -283,36 +704,79 @@ export function UploadPage({
           <div><h2>选择 Skill 压缩包或文件夹</h2></div>
         </div>
 
-        <div className="upload-source-grid">
-          <label className={`file-dropzone${inspecting ? " is-loading" : ""}${selectedSourceType === "zip" ? " is-selected" : ""}`}>
-            <input
-              type="file"
-              accept=".zip,application/zip"
+        <div
+          ref={dropzoneRef}
+          className={`file-dropzone upload-combined-dropzone${inspecting ? " is-loading" : ""}${selectedSourceType ? " is-selected" : ""}${dragActive ? " is-dragging" : ""}`}
+          role="group"
+          aria-label="拖入或选择 Skill 压缩包或文件夹"
+          aria-busy={inspecting}
+          onDragEnter={handleBrowserDrag}
+          onDragOver={handleBrowserDrag}
+          onDragLeave={handleBrowserDragLeave}
+          onDrop={handleBrowserDrop}
+        >
+          <input
+            ref={zipInputRef}
+            type="file"
+            accept=".zip,application/zip"
+            disabled={inspecting || publishing}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void inspectFile(file);
+            }}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            disabled={inspecting || publishing}
+            {...folderInputAttributes}
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files || []);
+              event.currentTarget.value = "";
+              if (files.length > 0) void inspectFolder(files);
+            }}
+          />
+          <span className="dropzone-icon"><AppIcon name="upload" size={25} /></span>
+          <span className="dropzone-copy">
+            <strong>
+              {dragActive
+                ? "松开即可读取 Skill"
+                : inspecting
+                  ? selectedSourceType === "folder"
+                    ? "正在打包文件夹…"
+                    : "正在解析 ZIP…"
+                  : selectedSourceType
+                    ? fileName
+                    : "把要上传的 Skill 拖到这里"}
+            </strong>
+            <small>
+              {selectedSourceType && !inspecting
+                ? "可以重新拖入，或点击右侧按钮更换"
+                : "支持 ZIP 压缩包或完整的 Skill 文件夹"}
+            </small>
+          </span>
+          <div className="dropzone-actions">
+            <button
+              className="dropzone-choice-button"
+              type="button"
               disabled={inspecting || publishing}
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file) void inspectFile(file);
-              }}
-            />
-            <span className="dropzone-icon"><AppIcon name="upload" size={25} /></span>
-            <strong>{inspecting && selectedSourceType === "zip" ? "正在解析 ZIP…" : selectedSourceType === "zip" ? fileName : "选择本地 Skill 压缩包"}</strong>
-            {selectedSourceType === "zip" && !inspecting && <small>重新点击可更换 ZIP</small>}
-          </label>
-          <label className={`file-dropzone${inspecting ? " is-loading" : ""}${selectedSourceType === "folder" ? " is-selected" : ""}`}>
-            <input
-              type="file"
-              multiple
+              onClick={() => zipInputRef.current?.click()}
+            >
+              <AppIcon name="upload" size={15} />
+              选择 ZIP 文件
+            </button>
+            <button
+              className="dropzone-choice-button"
+              type="button"
               disabled={inspecting || publishing}
-              {...folderInputAttributes}
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files || []);
-                if (files.length > 0) void inspectFolder(files);
-              }}
-            />
-            <span className="dropzone-icon"><AppIcon name="folder" size={25} /></span>
-            <strong>{inspecting && selectedSourceType === "folder" ? "正在打包文件夹…" : selectedSourceType === "folder" ? fileName : "选择本地 Skill 文件夹"}</strong>
-            {selectedSourceType === "folder" && !inspecting && <small>重新点击可更换文件夹</small>}
-          </label>
+              onClick={() => folderInputRef.current?.click()}
+            >
+              <AppIcon name="folder" size={15} />
+              选择文件夹
+            </button>
+          </div>
         </div>
 
         {inspection && (
@@ -351,88 +815,49 @@ export function UploadPage({
             <div className="form-section-heading">
               <span className="section-number">2</span>
               <div>
-                <h2>{targetSkill ? "填写版本信息" : "确认发布信息"}</h2>
-                {targetSkill && <p>新版本必须高于当前最新版本</p>}
+                <div className="form-section-title-row">
+                  <h2>{targetSkill ? "填写版本信息" : "确认发布信息"}</h2>
+                  {!targetSkill && translationState === "translating" && (
+                    <small className="translation-inline-status" role="status">AI 翻译中…</small>
+                  )}
+                </div>
+                <p>版本号按北京时间日期自动生成，同一天发布会自动递增</p>
               </div>
             </div>
 
             {!targetSkill && (
               <div className="form-grid">
-                <label className="field"><span>展示名称（必填）</span><input required value={displayName} onChange={(event) => setDisplayName(event.currentTarget.value)} /></label>
+                <label className="field">
+                  <span className="field-label-row">
+                    <span>展示名称（必填）</span>
+                    {translationState === "translated" && (
+                      <small className="translation-inline-status" role="status">AI 已翻译，可编辑</small>
+                    )}
+                  </span>
+                  <input required disabled={translationState === "translating"} value={displayName} onChange={(event) => setDisplayName(event.currentTarget.value)} />
+                </label>
                 <label className="field"><span>版本号（固定）</span><input readOnly value={version} /></label>
-                <label className="field field-wide"><span>展示简介（必填）</span><textarea required value={displayDescription} onChange={(event) => setDisplayDescription(event.currentTarget.value)} /></label>
-                {showTagSelection && (
-                  <fieldset className="tag-field field-wide" aria-required="false">
-                    <legend>选择 Tag（可选，最多 5 个）</legend>
-                    <div>
-                      {availableTags.map((tag) => <button className={selectedTagIds.includes(tag.id) ? "source-chip active" : "source-chip"} type="button" key={tag.id} onClick={() => toggleTag(tag.id)}>{tag.name}</button>)}
-                      {newTagNames.map((name) => (
-                        <span className="tag-created-chip" key={name}>
-                          {name}
-                          <button
-                            type="button"
-                            aria-label={`删除新 Tag：${name}`}
-                            onClick={() => {
-                              setNewTagNames((items) => items.filter((item) => item !== name));
-                              setError("");
-                            }}
-                          >
-                            <AppIcon name="close" size={12} />
-                          </button>
-                        </span>
-                      ))}
-                      {newTagInputVisible ? (
-                        <span className="tag-create-editor">
-                          <input
-                            className="tag-create-input"
-                            autoFocus
-                            aria-label="创建新 Tag"
-                            value={newTagDraft}
-                            onChange={(event) => {
-                              setNewTagDraft(event.currentTarget.value);
-                              setError("");
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                commitNewTagDraft();
-                              }
-                              if (event.key === "Escape") {
-                                setNewTagDraft("");
-                                setNewTagInputVisible(false);
-                              }
-                            }}
-                            placeholder="输入后按回车添加"
-                          />
-                          <Tooltip content="取消创建新 Tag">
-                            <button
-                              className="tag-create-cancel-button"
-                              type="button"
-                              aria-label="取消创建新 Tag"
-                              onClick={() => {
-                                setNewTagDraft("");
-                                setNewTagInputVisible(false);
-                              }}
-                            >
-                              <AppIcon name="close" size={14} />
-                            </button>
-                          </Tooltip>
-                        </span>
-                      ) : (
-                        <Tooltip content="创建新 Tag">
-                          <button
-                            className="tag-create-button"
-                            type="button"
-                            aria-label="创建新 Tag"
-                            onClick={() => setNewTagInputVisible(true)}
-                          >
-                            <AppIcon name="plus" size={15} />
-                          </button>
-                        </Tooltip>
-                      )}
-                    </div>
-                  </fieldset>
+                <label className="field field-wide">
+                  <span className="field-label-row">
+                    <span>展示简介（必填）</span>
+                    {translationState === "translated" && (
+                      <small className="translation-inline-status" role="status">
+                        {displayDescription === inspection.skillDescription
+                          ? "来自 SKILL.md"
+                          : "AI 已翻译，可编辑"}
+                      </small>
+                    )}
+                  </span>
+                  <textarea required disabled={translationState === "translating"} value={displayDescription} onChange={(event) => setDisplayDescription(event.currentTarget.value)} />
+                </label>
+                {translationState === "failed" && (
+                  <div className="translation-fallback field-wide" role="status">
+                    <span>中文展示信息翻译失败，当前保留原文；你可以手动修改或重试。</span>
+                    <Button size="small" onClick={() => void translateMetadata(inspection)}>重新翻译</Button>
+                  </div>
                 )}
+                {renderTagSelection("选择 Tag（可选，最多 5 个）")}
+                {!targetSkill && renderBusinessScenarioSelection()}
               </div>
             )}
 
@@ -442,18 +867,13 @@ export function UploadPage({
                   <label className="field"><span>展示名称（必填）</span><input required value={displayName} onChange={(event) => setDisplayName(event.currentTarget.value)} /></label>
                 )}
                 <label className="field field-wide"><span>展示简介（必填）</span><textarea required value={displayDescription} onChange={(event) => setDisplayDescription(event.currentTarget.value)} /></label>
-                {showTagSelection && (
-                  <fieldset className="tag-field field-wide" aria-required="false">
-                    <legend>Tag（可选，最多 5 个）</legend>
-                    <div>{availableTags.map((tag) => <button className={selectedTagIds.includes(tag.id) ? "source-chip active" : "source-chip"} type="button" key={tag.id} onClick={() => toggleTag(tag.id)}>{tag.name}</button>)}</div>
-                  </fieldset>
-                )}
+                {renderTagSelection("Tag（可选，最多 5 个）")}
               </div>
             )}
 
             <div className="form-grid version-form-grid">
               {targetSkill && (
-                <label className="field"><span>版本号（必填）</span><input required value={version} onChange={(event) => setVersion(event.currentTarget.value)} placeholder={`高于 ${targetSkill.currentVersion.version}`} /></label>
+                <label className="field"><span>版本号（自动生成）</span><input readOnly value={version} aria-label="系统自动生成的版本号" /></label>
               )}
               <label className="field field-wide"><span>更新说明（{targetSkill ? "必填" : "选填"}）</span><textarea required={Boolean(targetSkill)} value={changelog} onChange={(event) => setChangelog(event.currentTarget.value)} placeholder={targetSkill ? "请说明本次更新内容，例如：优化触发条件，补充使用示例。" : "首次发布"} /></label>
             </div>
@@ -471,7 +891,7 @@ export function UploadPage({
 
         <div className="form-actions">
           <button className="secondary-button" type="button" onClick={onCancel}>取消</button>
-          <button className="primary-button" type="submit" disabled={!inspection || !selectedFile || nameMismatch || inspecting || publishing}>
+          <button className="primary-button" type="submit" disabled={!inspection || !selectedFile || nameMismatch || inspecting || publishing || translationState === "translating"}>
             <AppIcon name="upload" size={17} />{publishing ? "正在发布…" : targetSkill ? "发布新版本" : "发布 Skill"}
           </button>
         </div>

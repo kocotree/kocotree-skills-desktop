@@ -12,6 +12,10 @@ tags:
     description: 当前用户和用户关联的 Skill。
   - name: Tags
     description: Skill 分类标签。
+  - name: BusinessScenarios
+    description: Skill 业务场景目录和筛选。
+  - name: Translations
+    description: Skill 展示信息中文本地化。
   - name: Skills
     description: Skill 查询、创建和生命周期管理。
   - name: Versions
@@ -21,6 +25,127 @@ tags:
   - name: Notifications
     description: 应用内弱提醒。
 paths:
+  /api/department-packs:
+    get:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: get 部门包
+      parameters:
+        - { name: department, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DepartmentPack'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: post 部门包
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDepartmentPackInput'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPack'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /api/department-packs/{packId}:
+    parameters:
+      - name: packId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: get 部门包
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPack'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: patch 部门包
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDepartmentPackInput'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPack'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      tags: [DepartmentPacks]
+      security: [{ BearerAuth: [] }]
+      summary: delete 部门包
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data, msg]
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    $ref: '#/components/schemas/DepartmentPackDeleteResult'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /api/users/me:
     get:
       tags: [Users]
@@ -62,6 +187,30 @@ paths:
                 $ref: '#/components/schemas/SkillPageResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
+  /api/users/me/skills/publish-target:
+    get:
+      tags: [Users]
+      summary: 按 Skill 名称解析当前用户可发布的云端目标
+      operationId: resolvePublishTarget
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: skillName
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+            maxLength: 64
+      responses:
+        '200':
+          description: 云端发布目标解析结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishTargetResolutionResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /api/tags:
     get:
       tags: [Tags]
@@ -85,6 +234,44 @@ paths:
                 $ref: '#/components/schemas/TagListResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
+  /api/business-scenarios:
+    get:
+      tags: [BusinessScenarios]
+      summary: 获取业务场景列表
+      operationId: listBusinessScenarios
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 激活业务场景及已发布 Skill 数量
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessScenarioListResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /api/skill-metadata/translations:
+    post:
+      tags: [Translations]
+      summary: 将 Skill 名称和描述转换为中文展示信息
+      operationId: translateSkillMetadata
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslateSkillMetadataRequest'
+      responses:
+        '200':
+          description: 中文展示信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillMetadataTranslationResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /api/skills:
     get:
       tags: [Skills]
@@ -102,8 +289,51 @@ paths:
         - name: tagId
           in: query
           required: false
+          deprecated: true
           schema:
             type: string
+        - name: tagIds
+          in: query
+          required: false
+          description: 多选 Tag ID；重复传参，命中任一 Tag 的 Skill 会被返回
+          schema:
+            type: array
+            maxItems: 20
+            items:
+              type: string
+        - name: departmentKey
+          in: query
+          required: false
+          description: 已发布 Skill 部门列表返回的不透明部门标识
+          schema:
+            type: string
+            maxLength: 2048
+        - name: businessScenarioId
+          in: query
+          required: false
+          description: 兼容单场景筛选；与 businessScenario、businessScenarioIds 互斥
+          schema:
+            type: string
+            format: uuid
+        - name: businessScenarioIds
+          in: query
+          required: false
+          description: 多选业务场景，命中任一 ACTIVE 场景；可与 businessScenario=unclassified 组合取并集，与 businessScenarioId 互斥。省略或空数组表示不限定场景 ID。
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+        - name: businessScenario
+          in: query
+          required: false
+          description: 特殊业务场景筛选；仅支持未归类，可与 businessScenarioIds 组合取并集
+          schema:
+            type: string
+            enum: [unclassified]
         - name: sort
           in: query
           required: false
@@ -148,6 +378,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillDetailCreatedResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /api/skills/departments:
+    get:
+      tags: [Skills]
+      summary: 获取已发布 Skill 的发布部门
+      operationId: listPublishedSkillDepartments
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 已发布 Skill 的发布部门列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishedSkillDepartmentListResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
   /api/skills/{skillId}:
@@ -296,6 +542,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillVersionDetailResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      tags: [Versions]
+      summary: 永久删除当前用户拥有的 Skill 版本
+      description: 至少保留一个版本；删除当前版本后，剩余的最新版本会成为当前版本。
+      operationId: deleteSkillVersion
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SkillId'
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '200':
+          description: Skill 版本已永久删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillVersionDeletionResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
   /api/skills/{skillId}/versions/{versionId}/files:
@@ -535,6 +800,58 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    DepartmentPackDeleteResult:
+      type: object
+    CreateDepartmentPackInput:
+      type: object
+      required: [name, skillIds]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 32 }
+        description: { type: string, default: '', maxLength: 500 }
+        skillIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string, format: uuid }
+    UpdateDepartmentPackInput:
+      allOf:
+        - $ref: '#/components/schemas/CreateDepartmentPackInput'
+        - type: object
+          required: [expectedRevision]
+          properties:
+            expectedRevision: { type: integer, minimum: 0 }
+    DepartmentPackSkillItem:
+      allOf:
+        - $ref: '#/components/schemas/SkillSummary'
+        - type: object
+          required: [slug, departmentName]
+          properties:
+            slug: { type: string }
+            departmentName: { type: string }
+    DepartmentPack:
+      type: object
+      required: [id, name, departmentName, departmentPath, revision, description, createdAt, updatedAt, updatedBy, skills]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        departmentName: { type: string }
+        departmentPath:
+          type: array
+          items: { type: string }
+        revision: { type: integer, minimum: 0 }
+        description: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        updatedBy:
+          type: [object, 'null']
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/DepartmentPackSkillItem'
     ErrorResponse:
       type: object
       required: [code, data, msg]
@@ -549,7 +866,7 @@ components:
     ErrorHttpStatus:
       description: 与 HTTP 响应状态码一致。
       type: integer
-      enum: [400, 401, 403, 404, 409, 413, 415, 422, 500]
+      enum: [400, 401, 403, 404, 409, 413, 415, 422, 500, 502, 503, 504]
     ErrorData:
       description: 业务错误码与结构化错误详情。
       type: object
@@ -574,9 +891,13 @@ components:
         - OWNER_REQUIRED
         - PACKAGE_HASH_MISMATCH
         - PACKAGE_TOO_LARGE
+        - INVALID_TRANSLATION_RESPONSE
         - SKILL_NAME_MISMATCH
         - SKILL_NOT_FOUND
         - SKILL_UNAVAILABLE
+        - TRANSLATION_PROVIDER_ERROR
+        - TRANSLATION_TIMEOUT
+        - TRANSLATION_UNAVAILABLE
         - UNAUTHENTICATED
         - USER_DISABLED
         - VERSION_ALREADY_EXISTS
@@ -647,6 +968,19 @@ components:
           type: string
           minLength: 1
           maxLength: 50
+    PublishedSkillDepartment:
+      type: object
+      required: [id, name, path]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          type: array
+          minItems: 1
+          items:
+            type: string
     DerivedSource:
       type: object
       required: [skillId, skillName, versionId, version, status, linkable]
@@ -690,7 +1024,8 @@ components:
           type: string
         version:
           type: string
-          pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+          pattern: '^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[1-9][0-9]*$'
+          description: 北京时间日期版本；同一天发布时末尾序号依次递增，例如 2026.8.5-1、2026.8.5-2。
         status:
           type: string
           enum: [PUBLISHED, WITHDRAWN]
@@ -710,7 +1045,7 @@ components:
         packageSize:
           type: integer
           minimum: 1
-          maximum: 52428800
+          maximum: 209715200
         packageSha256:
           type: string
         contentHash:
@@ -748,6 +1083,7 @@ components:
         - status
         - owner
         - tags
+        - businessScenarios
         - currentVersion
         - installCount
         - derivedFrom
@@ -786,6 +1122,11 @@ components:
           maxItems: 5
           items:
             $ref: '#/components/schemas/Tag'
+        businessScenarios:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/BusinessScenarioRef'
         currentVersion:
           $ref: '#/components/schemas/SkillVersion'
         installCount:
@@ -810,6 +1151,39 @@ components:
         updatedAt:
           type: string
           format: date-time
+    BusinessScenarioRef:
+      type: object
+      required: [id, slug, name, description, sortOrder, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 100
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        sortOrder:
+          type: integer
+          minimum: 0
+        status:
+          type: string
+          enum: [ACTIVE, ARCHIVED]
+    BusinessScenario:
+      allOf:
+        - $ref: '#/components/schemas/BusinessScenarioRef'
+        - type: object
+          required: [skillCount]
+          properties:
+            skillCount:
+              type: integer
+              minimum: 0
     SkillDetail:
       allOf:
         - $ref: '#/components/schemas/SkillSummary'
@@ -884,6 +1258,12 @@ components:
             type: string
             minLength: 1
             maxLength: 50
+        businessScenarioIds:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+            format: uuid
         forkedFromSkillId:
           type: string
         forkedFromVersionId:
@@ -894,6 +1274,32 @@ components:
       dependentRequired:
         forkedFromSkillId: [forkedFromVersionId]
         forkedFromVersionId: [forkedFromSkillId]
+    TranslateSkillMetadataRequest:
+      type: object
+      required: [skillName, skillDescription]
+      additionalProperties: false
+      properties:
+        skillName:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 64
+        skillDescription:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    SkillMetadataTranslation:
+      type: object
+      required: [displayName, displayDescription]
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        displayDescription:
+          type: string
+          minLength: 1
+          maxLength: 1000
     PublishVersionRequest:
       type: object
       required: [file, baseVersionId, version, changelog]
@@ -905,7 +1311,8 @@ components:
           type: string
         version:
           type: string
-          pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+          description: 按北京时间日期生成的版本号；同一天发布时末尾序号递增，例如 2026.8.5-1、2026.8.5-2
+          pattern: '^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[1-9][0-9]*$'
         changelog:
           type: string
           minLength: 1
@@ -946,6 +1353,7 @@ components:
         - required: [displayDescription]
         - required: [tagIds]
         - required: [newTagNames]
+        - required: [businessScenarioIds]
       properties:
         displayName:
           type: string
@@ -969,6 +1377,13 @@ components:
             type: string
             minLength: 1
             maxLength: 50
+        businessScenarioIds:
+          type: array
+          minItems: 0
+          maxItems: 3
+          items:
+            type: string
+            format: uuid
         confirmDuplicateDisplayName:
           type: boolean
           default: false
@@ -1043,6 +1458,17 @@ components:
           format: date-time
         archiveReason:
           type: [string, 'null']
+    PublishTargetResolution:
+      type: object
+      required: [state, skill]
+      properties:
+        state:
+          type: string
+          enum: [OWNED, NOT_FOUND, TAKEN_BY_OTHER, UNAVAILABLE]
+        skill:
+          oneOf:
+            - $ref: '#/components/schemas/SkillDetail'
+            - type: 'null'
     InstallationEventRequest:
       type: object
       required: [eventId, skillId, versionId, installedAt]
@@ -1106,6 +1532,16 @@ components:
           type: integer
         total:
           type: integer
+    SkillVersionDeletionResult:
+      type: object
+      required: [versionId, latestVersionId, ossCleaned]
+      properties:
+        versionId:
+          type: string
+        latestVersionId:
+          type: string
+        ossCleaned:
+          type: boolean
     NotificationPage:
       type: object
       required: [items, page, pageSize, total, unreadCount]
@@ -1149,6 +1585,34 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/Tag'
+    BusinessScenarioListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiOkMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/BusinessScenario'
+    SkillMetadataTranslationResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiOkMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/SkillMetadataTranslation'
+    PublishedSkillDepartmentListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiOkMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/PublishedSkillDepartment'
     SkillDetailResponse:
       allOf:
         - $ref: '#/components/schemas/ApiOkMeta'
@@ -1207,6 +1671,14 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/SkillVersion'
+    SkillVersionDeletionResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiOkMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/SkillVersionDeletionResult'
     InstallationStatusResponse:
       allOf:
         - $ref: '#/components/schemas/ApiOkMeta'
@@ -1231,6 +1703,14 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/InstallationResolution'
+    PublishTargetResolutionResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiOkMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PublishTargetResolution'
     NotificationPageResponse:
       allOf:
         - $ref: '#/components/schemas/ApiOkMeta'

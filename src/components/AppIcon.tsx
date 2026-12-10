@@ -1,6 +1,7 @@
 export type AppIconName =
   | "browse"
   | "upload"
+  | "update"
   | "library"
   | "bell"
   | "search"
@@ -9,19 +10,24 @@ export type AppIconName =
   | "hot"
   | "download"
   | "check"
+  | "checkCircle"
   | "plus"
   | "close"
   | "folder"
   | "file"
+  | "trash"
   | "agents"
   | "claude"
   | "codex"
-  | "more"
+  | "info"
+  | "help"
+  | "settings"
   | "logout";
 
 const iconPaths: Record<AppIconName, React.ReactNode> = {
   browse: <><path d="M4 5.5h5v5H4zM15 5.5h5v5h-5zM4 15.5h5v5H4zM15 15.5h5v5h-5z" /></>,
   upload: <><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" /><path d="M5 14v5h14v-5" /></>,
+  update: <><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 1 0-2.05 4.95" /></>,
   library: <><path d="M5 4h14v4H5zM5 10h14v4H5zM5 16h14v4H5z" /></>,
   bell: <><path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 5 2 5.5 2 5.5h-15s2-.5 2-5.5Z" /><path d="M10 19h4" /></>,
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></>,
@@ -30,10 +36,12 @@ const iconPaths: Record<AppIconName, React.ReactNode> = {
   hot: <><path d="M13.4 3.5c.3 3-1.3 4.2-2.8 5.8-1.2 1.3-1.8 2.4-1.2 4.2.7-1.4 1.7-2.2 3-2.7-.2 1.8.8 2.8 2 4 1.1 1.1 1.6 2.4 1.4 4-4.7-.5-7.8-3.5-7.8-7.7 0-3.3 1.9-6.4 5.3-8.8Z" /></>,
   download: <><path d="M12 4v10m0 0 4-4m-4 4-4-4" /><path d="M5 18.5h14" /></>,
   check: <><path d="m5 12.5 4.2 4.2L19 7" /></>,
+  checkCircle: <><circle cx="12" cy="12" r="8" /><path d="m8.5 12.2 2.4 2.4 4.8-5.2" /></>,
   plus: <><path d="M12 5v14M5 12h14" /></>,
   close: <><path d="M6 6l12 12M18 6 6 18" /></>,
   folder: <><path d="M3.5 7.5h6l2-2h9v13h-17z" /></>,
   file: <><path d="M6.5 3.5h7l4 4v13h-11z" /><path d="M13.5 3.5v4h4" /></>,
+  trash: <><path d="M4 7h16M9 7V4.5h6V7M6.5 7l.8 13h9.4l.8-13" /><path d="M10 11v5.5M14 11v5.5" /></>,
   agents: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.2 2.3 3.3 5.1 3.3 8.5S14.2 18.2 12 20.5C9.8 18.2 8.7 15.4 8.7 12S9.8 5.8 12 3.5Z" /></>,
   claude: <><path d="M12 3.5v17M3.5 12h17M6 6l12 12M18 6 6 18" /><circle cx="12" cy="12" r="2.4" /></>,
   codex: <path
@@ -41,7 +49,9 @@ const iconPaths: Record<AppIconName, React.ReactNode> = {
     fill="currentColor"
     stroke="none"
   />,
-  more: <><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none" /></>,
+  info: <><circle cx="12" cy="12" r="9" /><path d="M12 10.5V17" /><path d="M12 7h.01" /></>,
+  help: <><circle cx="12" cy="12" r="9" /><path d="M9.7 9a2.45 2.45 0 1 1 3.5 2.2c-.8.4-1.2 1-1.2 1.8" /><path d="M12 17h.01" /></>,
+  settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.86 2.86-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.1A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.86-2.86.06-.06A1.7 1.7 0 0 0 4.2 15a1.7 1.7 0 0 0-1.6-1H2v-4h.6a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.34-1.88l-.06-.06L6.66 4.2l.06.06A1.7 1.7 0 0 0 8.6 4.6a1.7 1.7 0 0 0 1-1.6V3h4v.1A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.86 2.86-.06.06A1.7 1.7 0 0 0 19.4 9a1.7 1.7 0 0 0 1.6 1h1v4h-1a1.7 1.7 0 0 0-1.6 1Z" /></>,
   logout: <><path d="M10 5H5v14h5" /><path d="M13 8l4 4-4 4M8 12h9" /></>,
 };
 

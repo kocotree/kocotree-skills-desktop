@@ -21,8 +21,9 @@ Tag 查询、Skill 列表、Skill 详情、版本历史、文件预览、创建 
 | `GET /api/skills/:skillId/versions` | 分页获取版本历史 |
 | `GET /api/skills/:skillId/versions/:versionId/files` | 获取版本文件树 |
 | `GET /api/skills/:skillId/versions/:versionId/files/content?path=...` | 获取文本文件内容 |
-| `POST /api/skills` | 上传 ZIP 并创建 Skill `1.0.0` |
+| `POST /api/skills` | 上传 ZIP，并以北京时间日期版本创建 Skill |
 | `POST /api/skills/:skillId/versions` | 为已有 Skill 发布新版本 |
+| `DELETE /api/skills/:skillId/versions/:versionId` | Owner 永久删除指定版本，且至少保留一个版本 |
 | `DELETE /api/skills/:skillId` | Owner 永久删除 Skill 并清理版本 OSS 包 |
 | `POST /api/skills/:skillId/versions/:versionId/download-tickets` | 获取指定已发布版本的短期 OSS 下载地址 |
 | `POST /api/installations/events` | 幂等上报安装成功并增加安装次数 |
@@ -58,6 +59,23 @@ cd backend
 pnpm prisma:generate
 ```
 
+启用用户部门路径前，需要先为现有 PostgreSQL 数据库增加字段：
+
+```bash
+psql "$DATABASE_URL" -f prisma/add-user-department-path.sql
+```
+
+飞书应用需要开通并发布以下用户身份权限：
+
+```text
+contact:contact.base:readonly
+contact:user.department:readonly
+contact:user.department_path:readonly
+```
+
+用户重新登录后，后端会使用 OAuth 的 `user_access_token` 同步主部门路径。部门查询失败
+不会阻断登录：新用户暂时使用空数组，已有用户保留上次同步结果，并在下次登录时重新同步。
+
 客户端的 `eventId` 作为 `install_sessions.id`，是全局幂等键。相同事件重复上报不会重复
 增加 `skills.install_count`；复用事件编号上报不同内容会被拒绝。
 
@@ -89,11 +107,15 @@ FEISHU_APP_SECRET
 TOKEN_SECRET
 OSS_ACCESS_KEY_ID
 OSS_ACCESS_KEY_SECRET
+DEEPSEEK_API_KEY
 ```
 
 `OSS_SIGNED_URL_EXPIRES_SECONDS` 控制下载凭证有效期，默认 300 秒。
-`SKILL_UPLOAD_MAX_MB` 控制上传 ZIP 的压缩包大小上限，默认 50 MB。服务端会移除
-`__MACOSX`、`.DS_Store`、`._*` 等系统元数据并重新生成 ZIP，再计算哈希和上传 OSS。
+`SKILL_UPLOAD_MAX_MB` 控制上传 ZIP 的压缩包大小上限，默认 200 MB。解压后总大小最多 500 MB，普通文件最多 5,000 个（包含目录的文件树最多 10,000 个条目），`SKILL.md` 最多 1 MB。已部署环境若显式设置了 `SKILL_UPLOAD_MAX_MB`，需同步改为 `200` 并重启后端。服务端会移除
+`__MACOSX`、`.DS_Store`、`._*`、`__pycache__`、`*.pyc`、`*.pyo` 等系统元数据与缓存，
+保留 `.gitkeep` 占位文件及其文件夹，再重新生成 ZIP、计算哈希并上传 OSS。
+`DEEPSEEK_API_KEY` 只写入 `backend/.env`，由服务端调用
+`deepseek-v4-flash` 非思考模式生成中文展示名称和简介；不要使用 `VITE_*` 变量暴露给桌面端。
 
 飞书开放平台中配置的重定向 URL 必须与下面的值完全一致：
 

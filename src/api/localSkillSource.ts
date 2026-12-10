@@ -16,6 +16,7 @@ export interface LocalSkillGroup {
   id: string;
   primaryRecord: LocalSkillRecord;
   managerRecord: LocalSkillRecord | null;
+  externalRecord: LocalSkillRecord | null;
   workspaceRecord: LocalSkillRecord | null;
   agentRecords: Partial<Record<LocalSkillAgent, LocalSkillRecord>>;
 }
@@ -29,7 +30,8 @@ export function getLocalSkillLocation(
 ): LocalSkillLocation {
   if (record.location) return record.location;
   const path = normalizedPath(record.installPath).toLowerCase();
-  if (path.includes("/.skills-manager/skills/")) return "MANAGER";
+  if (path.includes("/.kocotree-skills/skills/")) return "MANAGER";
+  if (path.includes("/.skills-manager/skills/")) return "EXTERNAL";
   if (path.includes("/.claude/skills/")) return "CLAUDE";
   if (path.includes("/.codex/skills/")) return "CODEX";
   return "AGENTS";
@@ -46,6 +48,14 @@ function locationToAgent(
 
 function resolvedKey(record: LocalSkillRecord): string {
   return normalizedPath(record.resolvedPath ?? record.installPath);
+}
+
+function isExternalSkillsManagerRecord(
+  record: LocalSkillRecord,
+): boolean {
+  return resolvedKey(record)
+    .toLowerCase()
+    .includes("/.skills-manager/skills/");
 }
 
 function isManagedConnectionRecord(record: LocalSkillRecord): boolean {
@@ -74,6 +84,7 @@ export function groupLocalSkills(
       id: `local-group-${key}`,
       primaryRecord: record,
       managerRecord: null,
+      externalRecord: null,
       workspaceRecord: null,
       agentRecords: {},
     };
@@ -81,6 +92,11 @@ export function groupLocalSkills(
     if (location === "MANAGER") {
       group.managerRecord = record;
       group.primaryRecord = record;
+    } else if (location === "EXTERNAL") {
+      group.externalRecord = record;
+      if (!group.managerRecord && !group.workspaceRecord) {
+        group.primaryRecord = record;
+      }
     } else {
       const agent = locationToAgent(location);
       if (agent && !group.agentRecords[agent]) {
@@ -94,55 +110,12 @@ export function groupLocalSkills(
     groups.set(key, group);
   }
 
-  const groupedRecords = [...groups.values()];
-  const managerGroupsBySkillName = new Map(
-    groupedRecords
-      .filter((group) => group.managerRecord)
-      .map((group) => [group.managerRecord!.skillName, group]),
-  );
-  const mergedLegacyGroups = new Set<LocalSkillGroup>();
-  for (const legacyGroup of groupedRecords) {
-    if (!legacyGroup.workspaceRecord || legacyGroup.managerRecord) continue;
-    const managerGroup = managerGroupsBySkillName.get(
-      legacyGroup.workspaceRecord.skillName,
-    );
-    if (!managerGroup || managerGroup.workspaceRecord) continue;
-    const legacyAgentRecords = (["claude", "codex"] as const)
-      .map((agent) => [agent, legacyGroup.agentRecords[agent]] as const)
-      .filter(
-        (
-          entry,
-        ): entry is readonly [
-          "claude" | "codex",
-          LocalSkillRecord,
-        ] =>
-          Boolean(entry[1])
-          && isManagedConnectionRecord(entry[1]!)
-          && resolvedKey(entry[1]!) === resolvedKey(legacyGroup.workspaceRecord!),
-      );
-    if (
-      legacyAgentRecords.length === 0
-      || legacyAgentRecords.some(
-        ([agent]) => Boolean(managerGroup.agentRecords[agent]),
-      )
-    ) {
-      continue;
-    }
-    managerGroup.workspaceRecord = legacyGroup.workspaceRecord;
-    for (const [agent, record] of legacyAgentRecords) {
-      managerGroup.agentRecords[agent] = record;
-    }
-    mergedLegacyGroups.add(legacyGroup);
-  }
-
-  return groupedRecords
-    .filter((group) => !mergedLegacyGroups.has(group))
-    .sort((left, right) =>
+  return [...groups.values()].sort((left, right) =>
     left.primaryRecord.displayName.localeCompare(
       right.primaryRecord.displayName,
       "zh-CN",
     ),
-    );
+  );
 }
 
 /** 返回可由平台安全卸载的本地 Skill，并优先选取私有仓库中的本体记录。 */
@@ -154,11 +127,13 @@ export function getUninstallableSkillRecords(
     CLAUDE: 1,
     CODEX: 2,
     AGENTS: 3,
+    EXTERNAL: 4,
   };
   const candidates = records
     .filter(
       (record) =>
         Boolean(record.skillId)
+        && !isExternalSkillsManagerRecord(record)
         && (
           record.status === "PLATFORM_INSTALLED"
           || record.status === "PLATFORM_MODIFIED"
@@ -190,11 +165,21 @@ export function getLocalSkillSourceRecord(
     : null;
 }
 
+/** 返回可用于创建 Agent 入口的实体 Skill；外部仓库只作为只读来源。 */
+export function getLocalSkillActivationSourceRecord(
+  group: LocalSkillGroup,
+): LocalSkillRecord | null {
+  return getLocalSkillSourceRecord(group)
+    ?? (group.externalRecord?.entryKind === "DIRECTORY"
+      ? group.externalRecord
+      : null);
+}
+
 function isManagedLink(
   group: LocalSkillGroup,
   record: LocalSkillRecord,
 ): boolean {
-  const sourceRecord = getLocalSkillSourceRecord(group);
+  const sourceRecord = getLocalSkillActivationSourceRecord(group);
   return Boolean(
     sourceRecord
       && isManagedConnectionRecord(record)
@@ -221,6 +206,11 @@ export function getLocalSkillActivationState(
   if (agent === "agents") {
     return getLocalSkillSourceRecord(group) ? "enabled" : "disabled";
   }
+  if (group.workspaceRecord && !group.managerRecord && agent === "codex") {
+    return group.workspaceRecord.assignedAgents?.includes("codex")
+      ? "enabled"
+      : "disabled";
+  }
   const directRecords = [group.agentRecords[agent]].filter(
     (record): record is LocalSkillRecord => Boolean(record),
   );
@@ -230,6 +220,11 @@ export function getLocalSkillActivationState(
   }
   if (directRecords.every((record) => isLegacyManagedLink(group, record))) {
     return "legacy";
+  }
+  // Agent 扫描目录中真实存在的独立 Skill 已经生效；是否受 Kocotree
+  // 管理只决定开关能否操作，不应把实际的开启状态显示为关闭或冲突。
+  if (!getLocalSkillSourceRecord(group)) {
+    return "enabled";
   }
   return "unmanaged";
 }
@@ -270,12 +265,43 @@ export function countActiveLocalSkills(
   ).length;
 }
 
-export function canControlLocalSkill(group: LocalSkillGroup): boolean {
-  return getLocalSkillSourceRecord(group) !== null;
+export function canControlLocalSkill(
+  group: LocalSkillGroup,
+  agent: LocalSkillFilter,
+): boolean {
+  if (getLocalSkillActivationSourceRecord(group)) return true;
+  return (agent === "claude" || agent === "codex")
+    && group.workspaceRecord?.entryKind === "DIRECTORY";
+}
+
+/** 返回指向外部 .agents Skill 的旧版 Codex 连接，供界面单独清理。 */
+export function getExternalCodexLegacyLink(
+  group: LocalSkillGroup,
+): LocalSkillRecord | null {
+  const record = group.agentRecords.codex;
+  return group.workspaceRecord
+    && !group.managerRecord
+    && record
+    && (record.entryKind === "SYMLINK" || record.entryKind === "JUNCTION")
+    && resolvedKey(record) === resolvedKey(group.workspaceRecord)
+    ? record
+    : null;
 }
 
 export function filterWorkspaceSkillGroups(
   groups: LocalSkillGroup[],
 ): LocalSkillGroup[] {
-  return groups.filter((group) => getLocalSkillSourceRecord(group) !== null);
+  return groups;
+}
+
+/** 返回一个聚合卡片中可由 Kocotree 移除的本地条目，并按记录编号去重。 */
+export function getLocalSkillGroupRecords(
+  group: LocalSkillGroup,
+): LocalSkillRecord[] {
+  const records = [
+    group.managerRecord,
+    group.workspaceRecord,
+    ...Object.values(group.agentRecords),
+  ].filter((record): record is LocalSkillRecord => Boolean(record));
+  return [...new Map(records.map((record) => [record.id, record])).values()];
 }

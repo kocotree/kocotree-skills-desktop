@@ -48,6 +48,7 @@ function parseMetadataBody(body: unknown): {
   displayDescription?: string;
   tagIds?: string[];
   newTagNames?: string[];
+  businessScenarioIds?: string[];
   confirmDuplicateDisplayName: boolean;
 } {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -106,6 +107,7 @@ function parseMetadataBody(body: unknown): {
     ),
     tagIds: readOptionalStrings("tagIds"),
     newTagNames: readOptionalStrings("newTagNames"),
+    businessScenarioIds: readOptionalStrings("businessScenarioIds"),
     confirmDuplicateDisplayName: confirmation === true,
   };
 }
@@ -238,6 +240,7 @@ export const publishingRoutes: FastifyPluginAsync = async (app) => {
         changelog: readSingle(fields, "changelog"),
         tagIds: readMany(fields, "tagIds") || [],
         newTagNames: readMany(fields, "newTagNames") || [],
+        businessScenarioIds: readMany(fields, "businessScenarioIds") || [],
         forkedFromSkillId: readSingle(
           fields,
           "forkedFromSkillId",

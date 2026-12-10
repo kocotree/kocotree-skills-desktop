@@ -24,8 +24,55 @@ type VersionRecord = NonNullable<SkillRecord["latestVersion"]>;
 type VersionHashFile = Awaited<
   ReturnType<typeof catalogRepository.listVersionHashFiles>
 >[number];
+type UserSummary = Pick<
+  User,
+  | "id"
+  | "name"
+  | "avatarUrl"
+  | "departmentPath"
+  | "status"
+  | "updatedAt"
+>;
 
-function toUserDto(user: User | null) {
+function encodeDepartmentKey(path: string[]): string {
+  return Buffer.from(JSON.stringify(path), "utf8").toString("base64url");
+}
+
+export function getDepartmentDisplayName(path: string[]): string {
+  const storedName = path[path.length - 1] || "";
+  const pathName = storedName
+    .split(/\s*[\\/／>＞]\s*/u)
+    .filter(Boolean)
+    .pop()
+    || storedName;
+  return pathName
+    .split(/\s*[-‐‑‒–—]\s*/u)
+    .filter(Boolean)
+    .pop()
+    || pathName;
+}
+
+export function decodeDepartmentKey(value: string): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(value, "base64url").toString("utf8"),
+    );
+    if (
+      !Array.isArray(parsed)
+      || parsed.length === 0
+      || parsed.some(
+        (item) => typeof item !== "string" || !item.trim(),
+      )
+    ) {
+      return null;
+    }
+    return parsed.map((item) => item.trim());
+  } catch {
+    return null;
+  }
+}
+
+function toUserDto(user: UserSummary | null) {
   if (!user) {
     return {
       id: "unknown",
@@ -41,7 +88,7 @@ function toUserDto(user: User | null) {
     id: user.id,
     name: user.name,
     avatarUrl: user.avatarUrl,
-    departmentPath: [] as string[],
+    departmentPath: user.departmentPath,
     status: user.status,
     role: "USER" as const,
     syncedAt: user.updatedAt.toISOString(),
@@ -61,7 +108,7 @@ function toVersionDto(
     id: string;
     slug: string;
     description: string;
-    creator?: User | null;
+    creator?: UserSummary | null;
   },
   version: VersionRecord,
   fallbackFiles: VersionHashFile[] = [],
@@ -126,6 +173,14 @@ function toSkillSummary(
       id: tag.id,
       name: tag.name,
     })),
+    businessScenarios: skill.businessScenarios.map(({ scenario }) => ({
+      id: scenario.id,
+      slug: scenario.slug,
+      name: scenario.name,
+      description: scenario.description,
+      sortOrder: scenario.sortOrder,
+      status: scenario.status,
+    })),
     currentVersion,
     installCount: skill.installCount,
     derivedFrom: null,
@@ -166,12 +221,43 @@ async function loadFallbackFiles(
 }
 
 export const catalogService = {
+  async listBusinessScenarios() {
+    const items = await catalogRepository.listBusinessScenarios();
+    return items.map(({ _count, ...item }) => ({
+      ...item,
+      skillCount: _count.skills,
+    }));
+  },
+
   async listTags(query?: string) {
     const items = await catalogRepository.listTags(query);
     return items.map((tag) => ({
       id: tag.id,
       name: tag.name,
     }));
+  },
+
+  async listPublishedSkillDepartments() {
+    const users =
+      await catalogRepository.listPublishedSkillDepartmentPaths();
+    const paths = new Map<string, string[]>();
+    for (const user of users) {
+      const path = user.departmentPath
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (path.length > 0) {
+        paths.set(JSON.stringify(path), path);
+      }
+    }
+    return [...paths.values()]
+      .map((path) => ({
+        id: encodeDepartmentKey(path),
+        name: getDepartmentDisplayName(path),
+        path,
+      }))
+      .sort((left, right) =>
+        left.name.localeCompare(right.name, "zh-CN")
+      );
   },
 
   async listSkills(input: ListSkillsInput) {
@@ -220,6 +306,13 @@ export const catalogService = {
       page,
       pageSize,
     };
+  },
+
+  async getSkillSummaries(ids: string[]) {
+    if (!ids.length) return [];
+    const skills = await catalogRepository.listSkillSummariesByIds(ids);
+    const fallbackFiles = await loadFallbackFiles(skills.map(skill => skill.latestVersion));
+    return skills.map(skill => toSkillSummary(skill, skill.latestVersion ? fallbackFiles.get(skill.latestVersion.id) : undefined));
   },
 
   async getSkill(skillId: string) {

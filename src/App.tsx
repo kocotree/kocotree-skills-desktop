@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { DepartmentPacksPage } from "./components/DepartmentPacksPage";
+import { markManual, forgetSkill } from "./api/departmentPackOwnership";
+import type { PendingPackDraft } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button, Dropdown, Modal, Spin, Tooltip, Toast, ToastViewport } from "./components/ui";
 import {
   AUTH_INVALIDATED_EVENT,
@@ -11,9 +15,14 @@ import {
   filterWorkspaceSkillGroups,
   getUninstallableSkillRecords,
   groupLocalSkills,
+  inspectPreparedLocalSkillPackage,
   type AgentInstallationStatus,
+  type BusinessScenarioDto,
+  type CatalogEventDto,
   type LocalSkillFilter,
   type LocalSkillRecord,
+  type PreparedSkillUpload,
+  type PublishedSkillDepartmentDto,
   type SetLocalSkillEnabledInput,
   type SkillDetailDto,
   type SkillSummaryDto,
@@ -34,17 +43,111 @@ import { InstallFeedbackModal, type InstallFeedbackState } from "./components/In
 import { TagFilter } from "./components/TagFilter";
 import { getSkillPageCount, SkillPagination } from "./components/LocalSkillPagination";
 import { UninstallConfirmModal } from "./components/UninstallConfirmModal";
+import { SettingsPage } from "./components/SettingsPage";
+import {
+  dismissAvailableAppUpdate,
+  startAutomaticAppUpdateChecks,
+  useAppUpdater,
+} from "./appUpdater";
 import "./App.css";
 
 type PageKey =
+  | "packs"
   | "browse"
   | "published"
   | "upload"
   | "local-all"
   | "local-claude"
-  | "local-codex";
-type SortKey = "created" | "updated" | "popular";
+  | "local-codex"
+  | "settings";
+type SortKey = "created" | "updated" | "popular" | "installed";
 const BROWSE_PAGE_SIZE = 18;
+const BROWSE_FILTER_CACHE_FRESH_MS = 30_000;
+const BROWSE_CACHE_MAX_AGE_MS = 5 * 60_000;
+const BROWSE_CACHE_MAX_PAGES = 40;
+
+interface BrowsePageCacheEntry {
+  items: SkillSummaryDto[];
+  total: number;
+  cachedAt: number;
+  refreshKey: number;
+}
+
+interface BrowseFilterCacheEntry<T> {
+  items: T[];
+  cachedAt: number;
+  refreshKey: number;
+}
+
+const browsePageCache = new Map<string, BrowsePageCacheEntry>();
+let browseTagsCache: BrowseFilterCacheEntry<TagDto> | null = null;
+let browseDepartmentsCache:
+  BrowseFilterCacheEntry<PublishedSkillDepartmentDto> | null = null;
+let browseBusinessScenariosCache:
+  (BrowseFilterCacheEntry<BusinessScenarioDto> & { unclassifiedCount: number }) | null = null;
+
+function browsePageCacheKey(input: {
+  query: string;
+  tagIds: string[];
+  departmentKey: string;
+  businessScenarioKeys: string[];
+  sort: SortKey;
+  page: number;
+}): string {
+  return JSON.stringify([
+    input.query.trim().toLocaleLowerCase(),
+    [...input.tagIds].sort(),
+    input.departmentKey,
+    [...input.businessScenarioKeys].sort(),
+    input.sort,
+    input.page,
+    BROWSE_PAGE_SIZE,
+  ]);
+}
+
+function getUsableBrowseCache<T extends { cachedAt: number; refreshKey: number }>(
+  entry: T | null | undefined,
+  refreshKey: number,
+): T | null {
+  if (
+    !entry
+    || entry.refreshKey !== refreshKey
+    || Date.now() - entry.cachedAt >= BROWSE_CACHE_MAX_AGE_MS
+  ) {
+    return null;
+  }
+  return entry;
+}
+
+function setBrowsePageCache(
+  key: string,
+  entry: BrowsePageCacheEntry,
+): void {
+  browsePageCache.delete(key);
+  browsePageCache.set(key, entry);
+  while (browsePageCache.size > BROWSE_CACHE_MAX_PAGES) {
+    const oldestKey = browsePageCache.keys().next().value;
+    if (typeof oldestKey !== "string") break;
+    browsePageCache.delete(oldestKey);
+  }
+}
+
+function removeSkillFromBrowseCache(skillId: string): void {
+  for (const [key, entry] of browsePageCache) {
+    if (!entry.items.some((skill) => skill.id === skillId)) continue;
+    browsePageCache.set(key, {
+      ...entry,
+      items: entry.items.filter((skill) => skill.id !== skillId),
+      total: Math.max(0, entry.total - 1),
+    });
+  }
+}
+
+function clearBrowseCache(): void {
+  browsePageCache.clear();
+  browseTagsCache = null;
+  browseDepartmentsCache = null;
+}
 
 interface InstallPromptState {
   skill: SkillSummaryDto;
@@ -55,8 +158,45 @@ interface InstallPromptState {
 }
 
 interface UninstallPromptState {
-  skill: SkillSummaryDto;
-  record: LocalSkillRecord;
+  displayName: string;
+  records: LocalSkillRecord[];
+  managedRecord: LocalSkillRecord | null;
+  completeRemoval: boolean;
+}
+
+function getDepartmentDisplayName(
+  department: PublishedSkillDepartmentDto,
+): string {
+  const storedName =
+    department.path[department.path.length - 1]
+    || department.name;
+  const pathName = storedName
+    .split(/\s*[\\/／>＞]\s*/u)
+    .filter(Boolean)
+    .pop()
+    || storedName;
+  return pathName
+    .split(/\s*[-‐‑‒–—]\s*/u)
+    .filter(Boolean)
+    .pop()
+    || pathName;
+}
+
+function getSidebarDepartmentDisplayName(
+  departmentPath: string[] | undefined,
+): string {
+  const segments = (departmentPath ?? [])
+    .flatMap((part) => part.split(/\s*(?:[\\/／>＞]|[-‐‑‒–—])\s*/u))
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const leaf = segments[segments.length - 1];
+  if (!leaf) return "部门信息暂无";
+
+  const parent = segments[segments.length - 2];
+  const needsParentContext = /(?:组|团队)$/u.test(leaf);
+  return parent && needsParentContext
+    ? `${parent} · ${leaf}`
+    : leaf;
 }
 
 function localFilterForPage(page: PageKey): LocalSkillFilter | null {
@@ -157,9 +297,6 @@ function SkillCard({
             <Tooltip className="skill-text-tooltip" content={skill.displayName} onlyWhenTruncated>
               <strong className="skill-display-name">{skill.displayName}</strong>
             </Tooltip>
-            <Tooltip className="skill-text-tooltip" content={skill.skillName} onlyWhenTruncated>
-              <code className="skill-internal-name">{skill.skillName}</code>
-            </Tooltip>
             <span className="skill-description">{skill.displayDescription}</span>
           </span>
         </button>
@@ -254,6 +391,7 @@ function BrowsePage({
   refreshKey,
   highlightedSkillId,
   onHighlightComplete,
+  catalogEvent,
 }: {
   authenticated: boolean;
   authResolved: boolean;
@@ -268,25 +406,83 @@ function BrowsePage({
   refreshKey: number;
   highlightedSkillId: string | null;
   onHighlightComplete: () => void;
+  catalogEvent: CatalogEventDto | null;
 }) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [tagId, setTagId] = useState("all");
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [departmentKey, setDepartmentKey] = useState("all");
+  const [businessScenarioKeys, setBusinessScenarioKeys] = useState<string[]>([]);
   const [sort, setSort] = useState<SortKey>("popular");
   const [page, setPage] = useState(1);
   const [totalSkills, setTotalSkills] = useState(0);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [tags, setTags] = useState<TagDto[]>([]);
+  const [departments, setDepartments] =
+    useState<PublishedSkillDepartmentDto[]>([]);
+  const [businessScenarios, setBusinessScenarios] =
+    useState<BusinessScenarioDto[]>([]);
+  const [unclassifiedCount, setUnclassifiedCount] = useState<number | null>(null);
+  const departmentOptions = useMemo(
+    () => departments.map((department) => ({
+      id: department.id,
+      name: getDepartmentDisplayName(department),
+    })),
+    [departments],
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [revalidationKey, setRevalidationKey] = useState(0);
   const highlightedCardRef = useRef<HTMLElement | null>(null);
+  const lastFocusRevalidationAtRef = useRef(Date.now());
+  const installedSkillIdsKey = useMemo(
+    () => sort === "installed"
+      ? [...uninstallableSkillIds].sort().join(",")
+      : "",
+    [sort, uninstallableSkillIds],
+  );
 
   useEffect(() => {
     if (!highlightedSkillId) return;
     setQuery("");
-    setTagId("all");
+    setSelectedTagIds([]);
+    setDepartmentKey("all");
+    setBusinessScenarioKeys([]);
+    setSort("popular");
     setPage(1);
   }, [highlightedSkillId]);
+
+  useEffect(() => {
+    if (!authenticated || sort === "installed") return;
+    const revalidateWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastFocusRevalidationAtRef.current < 2_000) return;
+      lastFocusRevalidationAtRef.current = now;
+      setRevalidationKey((current) => current + 1);
+    };
+    window.addEventListener("focus", revalidateWhenVisible);
+    document.addEventListener("visibilitychange", revalidateWhenVisible);
+    return () => {
+      window.removeEventListener("focus", revalidateWhenVisible);
+      document.removeEventListener("visibilitychange", revalidateWhenVisible);
+    };
+  }, [authenticated, sort]);
+
+  useEffect(() => {
+    if (!catalogEvent) return;
+    if (
+      catalogEvent.type === "skill.deleted"
+      && catalogEvent.skillId
+      && skills.some((skill) => skill.id === catalogEvent.skillId)
+    ) {
+      setSkills((current) =>
+        current.filter((skill) => skill.id !== catalogEvent.skillId),
+      );
+      setTotalSkills((current) => Math.max(0, current - 1));
+    }
+    setRevalidationKey((current) => current + 1);
+  }, [catalogEvent]);
 
   useEffect(() => {
     if (query === debouncedQuery) return;
@@ -309,14 +505,89 @@ function BrowsePage({
       setTags([]);
       return;
     }
+    const cached = getUsableBrowseCache(browseTagsCache, refreshKey);
+    if (cached) {
+      setTags(cached.items);
+      if (Date.now() - cached.cachedAt < BROWSE_FILTER_CACHE_FRESH_MS) {
+        return;
+      }
+    }
     let active = true;
     skillApi.listTags().then((items) => {
-      if (active) setTags(items);
+      if (!active) return;
+      browseTagsCache = {
+        items,
+        cachedAt: Date.now(),
+        refreshKey,
+      };
+      setTags(items);
     }).catch((reason: unknown) => {
       console.error("[KocotreeSkills] Tag 加载失败", reason);
     });
     return () => { active = false; };
-  }, [authenticated]);
+  }, [authenticated, refreshKey, catalogEvent?.eventId]);
+
+  useEffect(() => {
+    if (!authenticated) {
+      setBusinessScenarios([]);
+      setUnclassifiedCount(null);
+      return;
+    }
+    const cached = getUsableBrowseCache(browseBusinessScenariosCache, refreshKey);
+    if (cached) {
+      setBusinessScenarios(cached.items);
+      setUnclassifiedCount(cached.unclassifiedCount);
+      if (Date.now() - cached.cachedAt < BROWSE_FILTER_CACHE_FRESH_MS) return;
+    }
+    let active = true;
+    Promise.all([
+      skillApi.listBusinessScenarios(),
+      skillApi.listSkills({ businessScenario: "unclassified", page: 1, pageSize: 1 }),
+    ]).then(([items, unclassifiedPage]) => {
+      if (!active) return;
+      browseBusinessScenariosCache = {
+        items,
+        unclassifiedCount: unclassifiedPage.total,
+        cachedAt: Date.now(),
+        refreshKey,
+      };
+      setBusinessScenarios(items);
+      setUnclassifiedCount(unclassifiedPage.total);
+    }).catch((reason: unknown) => {
+      console.error("[KocotreeSkills] 业务场景加载失败", reason);
+    });
+    return () => { active = false; };
+  }, [authenticated, refreshKey, catalogEvent?.eventId]);
+
+  useEffect(() => {
+    if (!authenticated) {
+      setDepartments([]);
+      return;
+    }
+    const cached = getUsableBrowseCache(
+      browseDepartmentsCache,
+      refreshKey,
+    );
+    if (cached) {
+      setDepartments(cached.items);
+      if (Date.now() - cached.cachedAt < BROWSE_FILTER_CACHE_FRESH_MS) {
+        return;
+      }
+    }
+    let active = true;
+    skillApi.listPublishedSkillDepartments().then((items) => {
+      if (!active) return;
+      browseDepartmentsCache = {
+        items,
+        cachedAt: Date.now(),
+        refreshKey,
+      };
+      setDepartments(items);
+    }).catch((reason: unknown) => {
+      console.error("[KocotreeSkills] 发布部门加载失败", reason);
+    });
+    return () => { active = false; };
+  }, [authenticated, refreshKey, catalogEvent?.eventId]);
 
   useEffect(() => {
     if (!authenticated) {
@@ -327,16 +598,86 @@ function BrowsePage({
       return;
     }
     let active = true;
-    setLoading(true);
     setError("");
-    const apiSort = sort === "popular" ? "INSTALLS_DESC" : sort === "created" ? "CREATED_DESC" : "UPDATED_DESC";
-    skillApi.listSkills({
-      query: debouncedQuery || undefined,
-      tagId: tagId === "all" ? undefined : tagId,
-      sort: apiSort,
-      page,
-      pageSize: BROWSE_PAGE_SIZE,
-    })
+    const cacheKey = sort === "installed"
+      ? null
+      : browsePageCacheKey({
+          query: debouncedQuery,
+          tagIds: selectedTagIds,
+          departmentKey,
+          businessScenarioKeys,
+          sort,
+          page,
+        });
+    const cached = cacheKey
+      ? getUsableBrowseCache(browsePageCache.get(cacheKey), refreshKey)
+      : null;
+    if (cached) {
+      setSkills(cached.items);
+      setTotalSkills(cached.total);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    const request = sort === "installed"
+      ? Promise.all(
+          installedSkillIdsKey
+            .split(",")
+            .filter(Boolean)
+            .map((skillId) => skillApi.getSkill(skillId)),
+        ).then((installedSkills) => {
+          const normalizedQuery = debouncedQuery.trim().toLocaleLowerCase();
+          const filteredSkills = installedSkills
+            .filter((skill) =>
+              selectedTagIds.length === 0
+              || skill.tags.some((tag) => selectedTagIds.includes(tag.id)),
+            )
+            .filter((skill) =>
+              departmentKey === "all"
+              || JSON.stringify(skill.owner.departmentPath) === departmentKey,
+            )
+            .filter((skill) =>
+              businessScenarioKeys.length === 0
+              || businessScenarioKeys.some((key) => key === "unclassified"
+                ? skill.businessScenarios.length === 0
+                : skill.businessScenarios.some((scenario) => scenario.status === "ACTIVE" && scenario.id === key)),
+            )
+            .filter((skill) =>
+              !normalizedQuery
+              || [
+                skill.skillName,
+                skill.displayName,
+                skill.skillDescription,
+                skill.displayDescription,
+                ...skill.tags.map((tag) => tag.name),
+              ].join(" ").toLocaleLowerCase().includes(normalizedQuery),
+            )
+            .sort((left, right) =>
+              Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+            );
+          return {
+            items: filteredSkills.slice(
+              (page - 1) * BROWSE_PAGE_SIZE,
+              page * BROWSE_PAGE_SIZE,
+            ),
+            total: filteredSkills.length,
+          };
+        })
+      : skillApi.listSkills({
+          query: debouncedQuery || undefined,
+          tagIds: selectedTagIds.length > 0 ? selectedTagIds : undefined,
+          departmentKey: departmentKey === "all" ? undefined : departmentKey,
+          businessScenarioIds: businessScenarioKeys.filter((key) => key !== "unclassified"),
+          businessScenario: businessScenarioKeys.includes("unclassified") ? "unclassified" : undefined,
+          sort: sort === "popular"
+            ? "INSTALLS_DESC"
+            : sort === "created"
+              ? "CREATED_DESC"
+              : "UPDATED_DESC",
+          page,
+          pageSize: BROWSE_PAGE_SIZE,
+        });
+    request
       .then((result) => {
         if (!active) return;
         const pageCount = getSkillPageCount(result.total, BROWSE_PAGE_SIZE);
@@ -346,16 +687,26 @@ function BrowsePage({
           setPage(pageCount);
           return;
         }
+        if (cacheKey) {
+          setBrowsePageCache(cacheKey, {
+            items: result.items,
+            total: result.total,
+            cachedAt: Date.now(),
+            refreshKey,
+          });
+        }
         setSkills(result.items);
       })
       .catch((reason: unknown) => {
         if (!active) return;
         console.error("[KocotreeSkills] Skill 列表加载失败", reason);
-        setError(reason instanceof SkillApiError ? reason.message : "列表加载失败，请稍后重试");
+        if (!cached) {
+          setError(reason instanceof SkillApiError ? reason.message : "列表加载失败，请稍后重试");
+        }
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [authenticated, debouncedQuery, page, refreshKey, sort, tagId]);
+  }, [authenticated, businessScenarioKeys, debouncedQuery, departmentKey, installedSkillIdsKey, page, refreshKey, revalidationKey, selectedTagIds, sort]);
 
   if (!authResolved) {
     return (
@@ -379,7 +730,7 @@ function BrowsePage({
         <section className="empty-state">
           <AppIcon name="library" size={30} />
           <strong>登录后浏览 Skill</strong>
-          <span>Skill 市场和标签数据仅对已登录用户开放。</span>
+          <span>Skill 市场仅对已登录用户开放。</span>
           <Button theme="solid" type="primary" onClick={onLogin}>
             使用飞书登录
           </Button>
@@ -396,7 +747,7 @@ function BrowsePage({
 
       <section className="filter-panel" aria-label="Skill 筛选条件">
         <div className="filter-first-row">
-          <div className="sort-tabs" role="group" aria-label="排序方式">
+          <div className="sort-tabs" role="group" aria-label="浏览方式">
             <button
               className={sort === "popular" ? "active" : ""}
               type="button"
@@ -430,6 +781,17 @@ function BrowsePage({
             >
               <AppIcon name="trend" size={16} />最近创建
             </button>
+            <button
+              className={sort === "installed" ? "active" : ""}
+              type="button"
+              aria-pressed={sort === "installed"}
+              onClick={() => {
+                setSort("installed");
+                setPage(1);
+              }}
+            >
+              <AppIcon name="check" size={16} />已安装
+            </button>
           </div>
 
           <label className="search-box">
@@ -444,16 +806,44 @@ function BrowsePage({
 
         <TagFilter
           tags={tags}
-          selectedTagId={tagId}
-          onChange={(nextTagId) => {
-            setTagId(nextTagId);
+          selectedTagIds={selectedTagIds}
+          onMultiChange={(nextTagIds) => {
+            setSelectedTagIds(nextTagIds);
+            setPage(1);
+          }}
+        />
+
+        <TagFilter
+          tags={departmentOptions}
+          selectedTagId={departmentKey}
+          label="发布部门"
+          allLabel="全部"
+          onChange={(nextDepartmentKey) => {
+            setDepartmentKey(nextDepartmentKey);
+            setPage(1);
+          }}
+        />
+
+        <TagFilter
+          tags={[
+            { id: "unclassified", name: `未归类（${unclassifiedCount ?? "…"}）` },
+            ...businessScenarios.map((scenario) => ({
+              id: scenario.id,
+              name: `${scenario.name}（${scenario.skillCount}）`,
+            })),
+          ]}
+          selectedTagIds={businessScenarioKeys}
+          label="业务场景"
+          variant="chips"
+          onMultiChange={(nextScenarios) => {
+            setBusinessScenarioKeys(nextScenarios);
             setPage(1);
           }}
         />
       </section>
 
       {loading ? (
-        <section className="empty-state"><span className="loading-dot" /><strong>正在加载 Skill</strong></section>
+        <section className="empty-state"><span className="loading-dot" /><strong>{sort === "installed" ? "正在加载已安装 Skill" : "正在加载 Skill"}</strong></section>
       ) : error ? (
         <section className="empty-state"><strong>暂时无法加载</strong><span>{error}</span></section>
       ) : skills.length > 0 ? (
@@ -489,9 +879,9 @@ function BrowsePage({
         </>
       ) : (
         <section className="empty-state">
-          <AppIcon name="search" size={30} />
-          <strong>没有找到匹配的 Skill</strong>
-          <span>换一个关键词或标签试试</span>
+          <AppIcon name={sort === "installed" ? "library" : "search"} size={30} />
+          <strong>{sort === "installed" && uninstallableSkillIds.size === 0 ? "还没有安装 Skill" : "没有找到匹配的 Skill"}</strong>
+          <span>{sort === "installed" && uninstallableSkillIds.size === 0 ? "从热门或最近更新中选择需要的 Skill" : "换一个关键词、Tag 或发布部门试试"}</span>
         </section>
       )}
     </main>
@@ -504,13 +894,70 @@ function BrowsePage({
  */
 function App() {
   const [activePage, setActivePage] = useState<PageKey>("browse");
+  const [packDraft, setPackDraft] = useState<PendingPackDraft | null>(null);
+  const [pendingPackReturn, setPendingPackReturn] = useState<
+    (PendingPackDraft & { uploadSessionKey: number }) | null
+  >(null);
+  const [packCount, setPackCount] = useState(0);
+  const [packsBusy, setPacksBusy] = useState(false);
+
+  async function startUploadFromPack(
+    draft: PendingPackDraft,
+    record?: LocalSkillRecord,
+  ) {
+    const prepared = record
+      ? await inspectPreparedLocalSkillPackage(
+          await localSkillService.packageSkill(
+            record.resolvedPath || record.installPath,
+            record.skillName,
+          ),
+        )
+      : null;
+    setPendingPackReturn({ ...draft, uploadSessionKey: nextUploadSession() });
+    setPackDraft(null);
+    setUploadTargetSkill(null);
+    setUploadInitialPackage(prepared);
+    setUploadSourceRecord(record ?? null);
+    setUploadReturnPage("packs");
+    setActivePage("upload");
+  }
+
+  function returnToPack(skillId?: string) {
+    if (!pendingPackReturn || pendingPackReturn.uploadSessionKey !== uploadSessionKey) return;
+    const { uploadSessionKey: _sessionKey, ...draft } = pendingPackReturn;
+    setPackDraft({
+      ...draft,
+      justAddedSkillId: skillId ?? draft.justAddedSkillId,
+      selectedSkillIds: skillId
+        ? [...new Set([...draft.selectedSkillIds, skillId])]
+        : draft.selectedSkillIds,
+    });
+    setPendingPackReturn(null);
+    setUploadTargetSkill(null);
+    setUploadInitialPackage(null);
+    setUploadSourceRecord(null);
+    nextUploadSession();
+    setActivePage("packs");
+  }
+
+  const appUpdate = useAppUpdater();
   const [selectedSkill, setSelectedSkill] = useState<SkillSummaryDto | null>(null);
-  const [selectedSkillContext, setSelectedSkillContext] = useState<"browse" | "manage">("browse");
   const [highlightedBrowseSkillId, setHighlightedBrowseSkillId] = useState<string | null>(null);
   const [uploadTargetSkill, setUploadTargetSkill] = useState<SkillSummaryDto | null>(null);
+  const [uploadInitialPackage, setUploadInitialPackage] = useState<PreparedSkillUpload | null>(null);
+  const [uploadSourceRecord, setUploadSourceRecord] = useState<LocalSkillRecord | null>(null);
+  const [uploadReturnPage, setUploadReturnPage] = useState<PageKey>("browse");
   const [uploadSessionKey, setUploadSessionKey] = useState(0);
+  const uploadSessionRef = useRef(0);
+  function nextUploadSession() {
+    const key = ++uploadSessionRef.current;
+    setUploadSessionKey(key);
+    return key;
+  }
   const [browseRefreshKey, setBrowseRefreshKey] = useState(0);
   const [publishedRefreshKey, setPublishedRefreshKey] = useState(0);
+  const [catalogEvent, setCatalogEvent] =
+    useState<CatalogEventDto | null>(null);
   const [metadataSkill, setMetadataSkill] = useState<SkillDetailDto | null>(null);
   const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserDto | null>(null);
@@ -534,9 +981,13 @@ function App() {
   const [installPrompt, setInstallPrompt] = useState<InstallPromptState | null>(null);
   const [installFeedback, setInstallFeedback] = useState<InstallFeedbackState | null>(null);
   const [uninstallPrompt, setUninstallPrompt] = useState<UninstallPromptState | null>(null);
+  const [adoptPrompt, setAdoptPrompt] = useState<LocalSkillRecord | null>(null);
+  const [adoptingLocalSkill, setAdoptingLocalSkill] = useState(false);
+  const [adoptLocalSkillError, setAdoptLocalSkillError] = useState("");
   const [installing, setInstalling] = useState(false);
   const [installingSkillId, setInstallingSkillId] = useState<string | null>(null);
   const [uninstallingSkillId, setUninstallingSkillId] = useState<string | null>(null);
+  const [syncingRecordId, setSyncingRecordId] = useState<string | null>(null);
 
   const refreshLocalSkills = useCallback(async () => {
     if (!usesRealInstaller) {
@@ -577,16 +1028,59 @@ function App() {
     [],
   );
 
+  const prepareLocalSkillAdoption = useCallback((record: LocalSkillRecord) => {
+    setAdoptLocalSkillError("");
+    setAdoptPrompt(record);
+  }, []);
+
+  const closeLocalSkillAdoption = useCallback(() => {
+    if (adoptingLocalSkill) return;
+    setAdoptPrompt(null);
+    setAdoptLocalSkillError("");
+  }, [adoptingLocalSkill]);
+
+  const adoptLocalSkill = useCallback(async () => {
+    if (!adoptPrompt || adoptingLocalSkill) return;
+    setAdoptingLocalSkill(true);
+    setAdoptLocalSkillError("");
+    try {
+      const items = await localSkillService.adoptSkill({
+        recordId: adoptPrompt.id,
+      });
+      setLocalSkills(items);
+      setInstalledSkillIds(installedSkillIdsFromRecords(items));
+      setAdoptPrompt(null);
+      Toast.success("这个技能已设为可管理");
+    } catch (reason) {
+      console.error("[KocotreeSkills] 设置本地 Skill 管理状态失败", reason);
+      setAdoptLocalSkillError(
+        reason instanceof SkillApiError
+          ? reason.message
+          : "暂时无法完成设置，请稍后再试",
+      );
+    } finally {
+      setAdoptingLocalSkill(false);
+    }
+  }, [adoptPrompt, adoptingLocalSkill]);
+
   useEffect(() => {
     skillApi.getCurrentUser().then(setCurrentUser).catch((reason: unknown) => {
       console.error("[KocotreeSkills] 当前用户状态加载失败", reason);
       setCurrentUser(null);
+      setPackDraft(null);
+      setPendingPackReturn(null);
+      nextUploadSession();
     }).finally(() => setAuthResolved(true));
   }, []);
 
   useEffect(() => {
     const handleInvalidated = () => {
+      clearBrowseCache();
+      setCatalogEvent(null);
       setCurrentUser(null);
+      setPackDraft(null);
+      setPendingPackReturn(null);
+      nextUploadSession();
       setAuthResolved(true);
       setUnreadCount(0);
       setSelectedSkill(null);
@@ -606,12 +1100,33 @@ function App() {
     void refreshLocalSkills();
   }, [refreshLocalSkills]);
 
+  useEffect(() => startAutomaticAppUpdateChecks(), []);
+
   useEffect(() => {
     if (!currentUser) return;
     skillApi.listNotifications({ pageSize: 1 }).then((result) => {
       setUnreadCount(result.unreadCount);
     }).catch((reason: unknown) => {
       console.error("[KocotreeSkills] 未读通知数量加载失败", reason);
+    });
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    return skillApi.subscribeCatalogEvents((event) => {
+      browseTagsCache = null;
+      browseDepartmentsCache = null;
+      if (event.type === "skill.deleted" && event.skillId) {
+        removeSkillFromBrowseCache(event.skillId);
+        setSelectedSkill((current) =>
+          current?.id === event.skillId ? null : current,
+        );
+        setMetadataSkill((current) =>
+          current?.id === event.skillId ? null : current,
+        );
+      }
+      setCatalogEvent(event);
+      setPublishedRefreshKey((current) => current + 1);
     });
   }, [currentUser]);
 
@@ -645,14 +1160,10 @@ function App() {
 
   /** 打开系统浏览器完成飞书授权，并继续此前被拦截的操作。 */
   async function handleSignIn(
-    restart = false,
     openBrowser = true,
     copyWhenReady = false,
   ): Promise<void> {
     const requestId = ++loginAttemptRef.current;
-    if (restart) {
-      skillApi.cancelSignIn();
-    }
     setLoginError("");
     setLoginUrl(null);
     setLoginWaiting(true);
@@ -697,6 +1208,18 @@ function App() {
     }
   }
 
+  /** 复用当前授权链接，让已打开的浏览器页面仍能完成这次登录。 */
+  async function reopenLogin(): Promise<void> {
+    if (!loginWaiting || !loginUrl) return;
+    const requestId = loginAttemptRef.current;
+    try {
+      await openUrl(loginUrl);
+    } catch {
+      if (loginAttemptRef.current !== requestId) return;
+      Toast.error("无法打开浏览器，请复制登录链接后打开");
+    }
+  }
+
   function closeLogin(): void {
     loginAttemptRef.current += 1;
     skillApi.cancelSignIn();
@@ -721,7 +1244,12 @@ function App() {
   async function handleSignOut(): Promise<void> {
     try {
       await skillApi.signOut();
+      clearBrowseCache();
+      setCatalogEvent(null);
       setCurrentUser(null);
+      setPackDraft(null);
+      setPendingPackReturn(null);
+      nextUploadSession();
       setUnreadCount(0);
       setSelectedSkill(null);
       setMetadataSkill(null);
@@ -747,13 +1275,11 @@ function App() {
 
   function handleOpenSkill(skill: SkillSummaryDto): void {
     console.info("[KocotreeSkills] 准备打开 Skill 详情", { skillId: skill.id });
-    setSelectedSkillContext("browse");
     setSelectedSkill(skill);
   }
 
   function handleOpenManagedSkill(skill: SkillSummaryDto): void {
     console.info("[KocotreeSkills] 准备管理 Skill", { skillId: skill.id });
-    setSelectedSkillContext("manage");
     setSelectedSkill(skill);
   }
 
@@ -800,7 +1326,6 @@ function App() {
     }
     setInstalling(true);
     setInstallingSkillId(skill.id);
-    Toast.info(`正在准备 ${skill.displayName} v${version.version}`);
     try {
       const ticket = await skillApi.getDownloadTicket(skill.id, version.id);
       const detail = await skillApi.getSkill(skill.id);
@@ -808,9 +1333,10 @@ function App() {
         skillId: skill.id,
         versionId: version.id,
         packageSha256: ticket.packageSha256,
-        target: "~/.skills-manager/skills",
+        target: "~/.kocotree-skills/skills",
       });
       const localResult = await installer.install({ skill: detail, version, ticket, force });
+      markManual(localResult.record);
       await skillApi.recordInstallation({
         eventId: crypto.randomUUID(),
         skillId: skill.id,
@@ -818,20 +1344,32 @@ function App() {
         installedAt: new Date().toISOString(),
       });
       setInstalledSkillIds((currentIds) => new Set(currentIds).add(skill.id));
-      setLocalSkills((current) => [
-        ...current.filter(
-          (record) =>
-            record.installPath !== localResult.record.installPath,
-        ),
-        localResult.record,
-      ]);
+      try {
+        setLocalSkills(await localSkillService.scanSkills());
+      } catch (scanError) {
+        console.warn("[KocotreeSkills] 安装后刷新本地 Skill 失败", scanError);
+        setLocalSkills((current) => [
+          ...current.filter(
+            (record) => record.installPath !== localResult.record.installPath,
+          ),
+          localResult.record,
+        ]);
+      }
+      clearBrowseCache();
       setBrowseRefreshKey((current) => current + 1);
       setInstallPrompt(null);
       if (localResult.notices.length > 0) {
+        const enabledAgentLabels = localResult.enabledAgents.map((agent) =>
+          agent === "claude" ? "Claude Code" : "Codex",
+        );
         setInstallFeedback({
           tone: "warning",
-          title: "Skill 已安装，Agent 尚未开启",
-          summary: "Skill 本体已进入私有仓库，需要分别开启 Claude Code 或 Codex 才能使用。",
+          title: enabledAgentLabels.length > 0
+            ? "Skill 已安装，部分 Agent 开启失败"
+            : "Skill 已安装，Agent 尚未开启",
+          summary: enabledAgentLabels.length > 0
+            ? `已在 ${enabledAgentLabels.join("、")} 中自动开启。`
+            : "Skill 本体已进入私有仓库。",
           details: [
             ...localResult.notices,
             ...(localResult.backupPath
@@ -839,10 +1377,16 @@ function App() {
               : []),
           ],
         });
-      } else if (localResult.backupPath) {
-        Toast.success(`Skill 已覆盖安装，原目录已备份到 ${localResult.backupPath}`);
       } else {
-        Toast.success(`Skill 已安装到 ${localResult.record.installPath}`);
+        const enabledAgentLabels = localResult.enabledAgents.map((agent) =>
+          agent === "claude" ? "Claude Code" : "Codex",
+        );
+        const enabledSummary = enabledAgentLabels.length > 0
+          ? `，并已在 ${enabledAgentLabels.join("、")} 中自动开启`
+          : "";
+        Toast.success(localResult.backupPath
+          ? `Skill 已覆盖安装${enabledSummary}，原目录已备份到 ${localResult.backupPath}`
+          : `Skill 已安装到 ${localResult.record.installPath}${enabledSummary}`);
       }
     } catch (reason) {
       console.error("[KocotreeSkills] Skill 安装失败", reason);
@@ -921,28 +1465,61 @@ function App() {
       Toast.error("无法确认这个 Skill 的本地安装归属，请在本地 Skill 管理中检查");
       return;
     }
-    setUninstallPrompt({ skill, record });
+    const records = localSkills.filter(
+      (item) => item.skillId === skill.id && item.skillName === record.skillName,
+    );
+    setUninstallPrompt({
+      displayName: skill.displayName,
+      records: records.length > 0 ? records : [record],
+      managedRecord: record,
+      completeRemoval: true,
+    });
+  }
+
+  function prepareLocalDelete(
+    records: LocalSkillRecord[],
+    completeRemoval: boolean,
+  ): void {
+    const firstRecord = records[0];
+    if (!firstRecord) return;
+    const managedRecord = completeRemoval
+      ? [...getUninstallableSkillRecords(records).values()][0] ?? null
+      : null;
+    setUninstallPrompt({
+      displayName: firstRecord.displayName,
+      records,
+      managedRecord,
+      completeRemoval,
+    });
   }
 
   async function uninstallSkill(): Promise<void> {
     if (!uninstallPrompt) return;
-    const { skill, record } = uninstallPrompt;
-    setUninstallingSkillId(skill.id);
+    const { displayName, records, managedRecord } = uninstallPrompt;
+    const operationId = managedRecord?.skillId ?? records[0]?.id ?? null;
+    setUninstallingSkillId(operationId);
     try {
-      const items = await localSkillService.remove({
-        skillId: skill.id,
-        skillName: record.skillName,
-      });
+      const items = managedRecord?.skillId
+        ? await localSkillService.remove({
+            skillId: managedRecord.skillId,
+            skillName: managedRecord.skillName,
+          })
+        : await localSkillService.removeEntries({
+            recordIds: records.map((record) => record.id),
+          });
       setLocalSkills(items);
       setInstalledSkillIds(installedSkillIdsFromRecords(items));
+      for (const id of new Set(records.map(record => record.skillId))) {
+        if (id && !items.some(record => record.skillId === id)) forgetSkill(id);
+      }
       setUninstallPrompt(null);
-      Toast.success(`${skill.displayName} 已从本地设备卸载`);
+      Toast.success(`${displayName} 已移到系统回收站`);
     } catch (reason) {
       console.error("[KocotreeSkills] Skill 卸载失败", reason);
       Toast.error(
         reason instanceof SkillApiError
           ? reason.message
-          : "卸载失败，请稍后重试",
+          : "移到回收站失败，请稍后重试",
       );
       await refreshLocalSkills();
     } finally {
@@ -950,24 +1527,168 @@ function App() {
     }
   }
 
-  function handleUploadVersion(skill: SkillSummaryDto): void {
+  function handleSyncLocalSkill(record: LocalSkillRecord): void {
     requireAuth(() => {
-      console.info("[KocotreeSkills] 进入新版本上传流程", { skillId: skill.id });
-      setSelectedSkill(null);
-      setUploadTargetSkill(skill);
-      setUploadSessionKey((current) => current + 1);
-      setActivePage("upload");
+      void syncLocalSkillToCloud(record);
     });
   }
 
-  function handlePublished(skill: SkillSummaryDto): void {
+  async function syncLocalSkillToCloud(record: LocalSkillRecord): Promise<void> {
+    if (!usesRealInstaller) {
+      Toast.error("同步本地 Skill 仅支持桌面客户端");
+      return;
+    }
+    setSyncingRecordId(record.id);
+    try {
+      const resolution = await skillApi.resolvePublishTarget(
+        record.skillName,
+      );
+      if (resolution.state === "TAKEN_BY_OTHER") {
+        Toast.error("云端已存在同名 Skill，但你不是所有者，无法发布更新");
+        return;
+      }
+      if (resolution.state === "UNAVAILABLE") {
+        Toast.error("你拥有的同名云端 Skill 当前不可发布新版本");
+        return;
+      }
+      const targetSkill = resolution.state === "OWNED"
+        ? resolution.skill
+        : null;
+      if (!targetSkill && resolution.state === "OWNED") {
+        throw new SkillApiError(
+          "SKILL_NOT_FOUND",
+          "没有找到可更新的云端 Skill",
+        );
+      }
+
+      const sourcePath = record.resolvedPath || record.installPath;
+      const file = await localSkillService.packageSkill(
+        sourcePath,
+        record.skillName,
+      );
+      const parsed = await inspectPreparedLocalSkillPackage(file);
+      if (parsed.inspection.skillName !== record.skillName) {
+        throw new SkillApiError(
+          "SKILL_NAME_MISMATCH",
+          "本地 SKILL.md 名称与扫描记录不一致，请重新扫描后再试",
+        );
+      }
+      if (
+        targetSkill &&
+        parsed.inspection.contentHash &&
+        targetSkill.currentVersion.contentHash ===
+          parsed.inspection.contentHash
+      ) {
+        Toast.info(`${record.displayName} 的云端内容已经是最新版本`);
+        return;
+      }
+
+      // Preserve the unfinished pack draft, but detach this unrelated upload.
+      if (pendingPackReturn) {
+        const { uploadSessionKey: _sessionKey, ...draft } = pendingPackReturn;
+        setPackDraft(draft);
+        setPendingPackReturn(null);
+      }
+      setUploadTargetSkill(targetSkill);
+      setUploadInitialPackage(parsed);
+      setUploadSourceRecord(record);
+      setUploadReturnPage(activePage);
+      nextUploadSession();
+      setActivePage("upload");
+    } catch (reason) {
+      console.error("[KocotreeSkills] 本地 Skill 云端同步准备失败", reason);
+      Toast.error(
+        reason instanceof SkillApiError
+          ? reason.message
+          : "暂时无法准备本地 Skill 云端同步",
+      );
+    } finally {
+      setSyncingRecordId(null);
+    }
+  }
+
+  async function handlePublished(skill: SkillSummaryDto, sessionKey: number): Promise<void> {
+    if (sessionKey !== uploadSessionRef.current) return;
+    const sourceRecord = uploadSourceRecord;
+    if (sourceRecord && usesRealInstaller) {
+      try {
+        await localSkillService.recordPublication({
+          sourcePath: sourceRecord.resolvedPath || sourceRecord.installPath,
+          skillId: skill.id,
+          versionId: skill.currentVersion.id,
+          version: skill.currentVersion.version,
+          skillName: skill.skillName,
+          displayName: skill.displayName,
+          displayDescription: skill.displayDescription,
+          contentHash: skill.currentVersion.contentHash,
+          syncedAt: new Date().toISOString(),
+        });
+        await refreshLocalSkills();
+      } catch (reason) {
+        console.error("[KocotreeSkills] 保存本地 Skill 云端关联失败", reason);
+        Toast.error("云端发布成功，但本地云端关联保存失败，请重新扫描后再试");
+      }
+    }
+    if (sessionKey !== uploadSessionRef.current) return;
+    clearBrowseCache();
     setBrowseRefreshKey((current) => current + 1);
     setPublishedRefreshKey((current) => current + 1);
     setUploadTargetSkill(null);
-    setUploadSessionKey((current) => current + 1);
-    setActivePage("browse");
+    setUploadInitialPackage(null);
+    setUploadSourceRecord(null);
+    if (pendingPackReturn?.uploadSessionKey === sessionKey) returnToPack(skill.id);
+    else {
+      nextUploadSession();
+      setActivePage(sourceRecord ? uploadReturnPage : "browse");
+    }
     setSelectedSkill(null);
     Toast.success(`${skill.displayName} v${skill.currentVersion.version} 发布成功`);
+  }
+
+  async function handleSkillMetadataUpdated(
+    skill: SkillDetailDto,
+  ): Promise<boolean> {
+    setMetadataSkill(null);
+    setSelectedSkill((current) =>
+      current?.id === skill.id ? skill : current,
+    );
+    clearBrowseCache();
+    setBrowseRefreshKey((current) => current + 1);
+    setPublishedRefreshKey((current) => current + 1);
+
+    if (!usesRealInstaller) return true;
+    try {
+      const items = await localSkillService.syncMetadata({
+        skillId: skill.id,
+        displayName: skill.displayName,
+        displayDescription: skill.displayDescription,
+      });
+      setLocalSkills(items);
+      setInstalledSkillIds(installedSkillIdsFromRecords(items));
+      return true;
+    } catch (reason) {
+      console.error("[KocotreeSkills] 同步本地 Skill 展示信息失败", reason);
+      Toast.error("平台展示信息已更新，但本地展示信息同步失败，请稍后重试");
+      return false;
+    }
+  }
+
+  async function handleOwnedSkillDeleted(skillId: string): Promise<void> {
+    removeSkillFromBrowseCache(skillId);
+    setBrowseRefreshKey((current) => current + 1);
+    if (!usesRealInstaller) return;
+    try {
+      const items = await localSkillService.clearPublication(skillId);
+      setLocalSkills(items);
+      setInstalledSkillIds(installedSkillIdsFromRecords(items));
+    } catch (reason) {
+      console.error("[KocotreeSkills] 云端删除后解除本地 Skill 关联失败", reason);
+      Toast.error(
+        reason instanceof SkillApiError
+          ? reason.message
+          : "云端 Skill 已删除，但本地关联清理失败",
+      );
+    }
   }
 
   const handleUnreadChange = useCallback((count: number) => {
@@ -981,7 +1702,6 @@ function App() {
   const handleOpenNotificationSkill = useCallback((skillId: string) => {
     skillApi.getSkill(skillId).then((skill) => {
       setActivePage("browse");
-      setSelectedSkillContext("browse");
       setSelectedSkill(skill);
     }).catch((reason: unknown) => {
       console.error("[KocotreeSkills] 通知关联 Skill 加载失败", reason);
@@ -991,8 +1711,9 @@ function App() {
 
   const localFilter = localFilterForPage(activePage);
   const localSkillGroups = groupLocalSkills(localSkills);
-  const uninstallableSkillIds = new Set(
-    getUninstallableSkillRecords(localSkills).keys(),
+  const uninstallableSkillIds = useMemo(
+    () => new Set(getUninstallableSkillRecords(localSkills).keys()),
+    [localSkills],
   );
   const localSkillCounts = {
     all: filterWorkspaceSkillGroups(localSkillGroups).length,
@@ -1000,10 +1721,11 @@ function App() {
     codex: countActiveLocalSkills(localSkillGroups, "codex"),
   };
   const claudeInstalled = agentInstallationStatus?.claude ?? true;
+  const codexInstalled = agentInstallationStatus?.codex ?? true;
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className="sidebar" inert={packsBusy}>
         <div className="brand">
           <img
             className="brand-symbol"
@@ -1012,7 +1734,7 @@ function App() {
             width={40}
             height={40}
           />
-          <strong>Kocotree 技能广场</strong>
+          <strong>Kocotree Skills 广场</strong>
         </div>
 
         <nav className="sidebar-nav" aria-label="主导航">
@@ -1032,10 +1754,14 @@ function App() {
             aria-label="上传 Skill"
             title="上传 Skill"
             onClick={() => requireAuth(() => {
+              if (pendingPackReturn?.uploadSessionKey === uploadSessionKey) { setActivePage("upload"); return; }
               if (uploadTargetSkill) {
                 setUploadTargetSkill(null);
-                setUploadSessionKey((current) => current + 1);
               }
+              setUploadInitialPackage(null);
+              setUploadSourceRecord(null);
+              setUploadReturnPage("browse");
+              nextUploadSession();
               setActivePage("upload");
             })}
           >
@@ -1052,6 +1778,15 @@ function App() {
             <AppIcon name="library" size={20} />
             <span>我发布的 Skill</span>
           </button>
+          <button
+            className={activePage === "packs" ? "active" : ""}
+            type="button"
+            onClick={() => setActivePage("packs")}
+          >
+            <AppIcon name="library" size={20} />
+            <span>部门包</span>
+            <span className="local-nav-count">{packCount}</span>
+          </button>
         </nav>
 
         <section className="sidebar-local-section" aria-labelledby="local-skill-navigation">
@@ -1063,14 +1798,14 @@ function App() {
             <button
               className={`local-nav-parent ${activePage === "local-all" ? "active" : ""}`}
               type="button"
-              aria-label={`全部 Agents，${localSkillCounts.all} 个 Skill`}
-              title="全部 Agents"
+              aria-label={`全部 Skill，${localSkillCounts.all} 个`}
+              title="全部 Skill"
               onClick={() => setActivePage("local-all")}
             >
               <i className="local-nav-icon local-nav-icon-agents">
-                <AppIcon name="agents" size={16} />
+                <AppIcon name="agents" size={20} />
               </i>
-              <span className="sidebar-nav-label">全部 Agents</span>
+              <span className="sidebar-nav-label">全部 Skill</span>
               <span className="local-nav-count">{localSkillCounts.all}</span>
             </button>
             <button
@@ -1086,7 +1821,7 @@ function App() {
               onClick={() => setActivePage("local-claude")}
             >
               <i className="local-nav-icon local-nav-icon-claude">
-                <AppIcon name="claude" size={15} />
+                <AppIcon name="claude" size={20} />
               </i>
               <span className="sidebar-nav-label">Claude Code</span>
               <span className="local-nav-count">
@@ -1096,20 +1831,37 @@ function App() {
             <button
               className={`local-nav-child ${activePage === "local-codex" ? "active" : ""}`}
               type="button"
-              aria-label={`Codex，${localSkillCounts.codex} 个 Skill`}
-              title="Codex"
+              aria-label={codexInstalled
+                ? `Codex，${localSkillCounts.codex} 个 Skill`
+                : "Codex，未安装"}
+              title={codexInstalled ? "Codex" : "Codex 未安装"}
+              disabled={!codexInstalled}
               onClick={() => setActivePage("local-codex")}
             >
               <i className="local-nav-icon local-nav-icon-codex">
-                <AppIcon name="codex" size={15} />
+                <AppIcon name="codex" size={20} />
               </i>
               <span className="sidebar-nav-label">Codex</span>
-              <span className="local-nav-count">{localSkillCounts.codex}</span>
+              <span className="local-nav-count">
+                {codexInstalled ? localSkillCounts.codex : "未安装"}
+              </span>
             </button>
           </nav>
         </section>
 
         <div className="sidebar-user-area" ref={sidebarUserAreaRef}>
+          <nav className="sidebar-nav sidebar-utility-nav" aria-label="应用设置">
+            <button
+              className={activePage === "settings" ? "active" : ""}
+              type="button"
+              aria-label="设置"
+              title="设置"
+              onClick={() => setActivePage("settings")}
+            >
+              <AppIcon name="settings" size={19} />
+              <span>设置</span>
+            </button>
+          </nav>
           {currentUser ? (
             <Dropdown
               contentClassName="sidebar-user-dropdown"
@@ -1128,10 +1880,23 @@ function App() {
               )}
             >
               <button className="sidebar-user" type="button" aria-label={`${currentUser.name} 账户菜单`}>
-                <span className="user-avatar">{currentUser.name.slice(0, 1)}</span>
+                <span className="user-avatar">
+                  {currentUser.name.slice(0, 1)}
+                  {currentUser.avatarUrl && (
+                    <img
+                      src={currentUser.avatarUrl}
+                      alt=""
+                      onError={(event) => {
+                        event.currentTarget.hidden = true;
+                      }}
+                    />
+                  )}
+                </span>
                 <span>
                   <strong>{currentUser.name}</strong>
-                  <small>{currentUser.departmentPath?.join(" ") || "部门信息暂无"}</small>
+                  <small title={currentUser.departmentPath?.join(" / ") || "部门信息暂无"}>
+                    {getSidebarDepartmentDisplayName(currentUser.departmentPath)}
+                  </small>
                 </span>
                 {unreadCount > 0 && <span className="account-unread-dot" aria-label={`${unreadCount} 条未读通知`} />}
               </button>
@@ -1146,6 +1911,47 @@ function App() {
       </aside>
 
       <div className="main-area">
+        {appUpdate.phase === "available"
+          && appUpdate.availableVersion
+          && activePage !== "settings" && (
+          <aside className="app-update-notice" aria-label="客户端更新提示">
+            <span className="app-update-notice-mark" aria-hidden="true">
+              <AppIcon name="update" size={18} />
+            </span>
+            <div>
+              <strong>新版本 v{appUpdate.availableVersion.replace(/^v/u, "")} 可用</strong>
+              <small>前往设置查看更新说明并安装</small>
+            </div>
+            <Button size="small" onClick={() => setActivePage("settings")}>查看更新</Button>
+            <button
+              className="app-update-notice-close"
+              type="button"
+              aria-label="稍后提醒"
+              title="稍后提醒"
+              onClick={dismissAvailableAppUpdate}
+            >
+              <AppIcon name="close" size={14} />
+            </button>
+          </aside>
+        )}
+        <div hidden={activePage !== "packs"}>
+          <DepartmentPacksPage
+            active={activePage === "packs"}
+            key={currentUser?.id ?? "anonymous"}
+            user={currentUser}
+            records={localSkills}
+            draft={activePage === "packs" ? packDraft : null}
+            onDraft={setPackDraft}
+            onUpload={startUploadFromPack}
+            onRecords={items => {
+              setLocalSkills(items);
+              setInstalledSkillIds(installedSkillIdsFromRecords(items));
+            }}
+            onCount={setPackCount}
+            onLogin={() => setLoginVisible(true)}
+            onBusy={setPacksBusy}
+          />
+        </div>
         {activePage === "browse" ? (
           <BrowsePage
             authenticated={currentUser !== null}
@@ -1161,6 +1967,7 @@ function App() {
             refreshKey={browseRefreshKey}
             highlightedSkillId={highlightedBrowseSkillId}
             onHighlightComplete={handleBrowseHighlightComplete}
+            catalogEvent={catalogEvent}
           />
         ) : activePage === "published" ? (
           <MySkillsPage
@@ -1168,6 +1975,7 @@ function App() {
             onLogin={() => setLoginVisible(true)}
             onOpenSkill={handleOpenManagedSkill}
             onEditSkill={(skill) => void handleEditManagedSkill(skill)}
+            onSkillDeleted={handleOwnedSkillDeleted}
             editingSkillId={editingSkillId}
             refreshKey={publishedRefreshKey}
           />
@@ -1175,34 +1983,55 @@ function App() {
           <AllAgentsSkillsPage
             skills={localSkills}
             claudeInstalled={claudeInstalled}
+            codexInstalled={codexInstalled}
             loading={localSkillsLoading}
             error={localSkillsError}
             onRefresh={() => void refreshLocalSkills()}
             onSetEnabled={setLocalSkillEnabled}
+            onAdopt={prepareLocalSkillAdoption}
+            deletingRecordId={uninstallingSkillId}
+            onDelete={(records) => prepareLocalDelete(records, true)}
+            onDeleteEntry={(record) => prepareLocalDelete([record], false)}
+            syncingRecordId={syncingRecordId}
+            onSyncToCloud={handleSyncLocalSkill}
           />
         ) : localFilter ? (
           <LocalSkillsPage
             filter={localFilter}
             skills={localSkills}
-            agentInstalled={localFilter !== "claude" || claudeInstalled}
+            agentInstalled={localFilter === "claude"
+              ? claudeInstalled
+              : codexInstalled}
             loading={localSkillsLoading}
             error={localSkillsError}
             onRefresh={() => void refreshLocalSkills()}
             onSetEnabled={setLocalSkillEnabled}
+            onAdopt={prepareLocalSkillAdoption}
+            deletingRecordId={uninstallingSkillId}
+            onDelete={(records) => prepareLocalDelete(records, false)}
+            syncingRecordId={syncingRecordId}
+            onSyncToCloud={handleSyncLocalSkill}
           />
+        ) : activePage === "settings" ? (
+          <SettingsPage />
         ) : null}
         {currentUser && (
           <div className="upload-page-host" hidden={activePage !== "upload"}>
+            {pendingPackReturn?.uploadSessionKey === uploadSessionKey && <aside className="dp-tip">正在为「{pendingPackReturn.name || "未命名部门包"}」补充新 Skill，发布后自动加入当前包，原有草稿不会丢失<button onClick={() => returnToPack()}>取消并返回建包</button></aside>}
             <UploadPage
               key={uploadSessionKey}
               targetSkill={uploadTargetSkill}
+              initialPackage={uploadInitialPackage}
               currentUser={currentUser}
               onCancel={() => {
+                if (pendingPackReturn?.uploadSessionKey === uploadSessionKey) { returnToPack(); return; }
                 setUploadTargetSkill(null);
-                setUploadSessionKey((current) => current + 1);
-                setActivePage("browse");
+                setUploadInitialPackage(null);
+                setUploadSourceRecord(null);
+                nextUploadSession();
+                setActivePage(uploadSourceRecord ? uploadReturnPage : "browse");
               }}
-              onPublished={handlePublished}
+              onPublished={skill => handlePublished(skill, uploadSessionKey)}
               onSwitchToCreate={() => setUploadTargetSkill(null)}
             />
           </div>
@@ -1211,7 +2040,6 @@ function App() {
 
       <SkillDetailModal
         skill={selectedSkill}
-        context={selectedSkillContext}
         installedSkillIds={installedSkillIds}
         uninstallableSkillIds={uninstallableSkillIds}
         uninstallingSkillId={uninstallingSkillId}
@@ -1219,7 +2047,14 @@ function App() {
         onClose={() => setSelectedSkill(null)}
         onInstall={handleInstallVersion}
         onUninstall={prepareUninstall}
-        onUploadVersion={handleUploadVersion}
+        onVersionDeleted={(skill) => {
+          setSelectedSkill((current) =>
+            current?.id === skill.id ? skill : current,
+          );
+          clearBrowseCache();
+          setBrowseRefreshKey((current) => current + 1);
+          setPublishedRefreshKey((current) => current + 1);
+        }}
         onOpenDerivedSource={handleOpenDerivedSource}
       />
 
@@ -1228,14 +2063,7 @@ function App() {
         currentUser={currentUser}
         visible={metadataSkill !== null}
         onCancel={() => setMetadataSkill(null)}
-        onUpdated={(skill) => {
-          setMetadataSkill(null);
-          setSelectedSkill((current) =>
-            current?.id === skill.id ? skill : current,
-          );
-          setBrowseRefreshKey((current) => current + 1);
-          setPublishedRefreshKey((current) => current + 1);
-        }}
+        onUpdated={handleSkillMetadataUpdated}
       />
 
       <InstallConfirmModal
@@ -1254,14 +2082,58 @@ function App() {
       <InstallFeedbackModal feedback={installFeedback} onClose={() => setInstallFeedback(null)} />
 
       <UninstallConfirmModal
-        skill={uninstallPrompt?.skill ?? null}
-        record={uninstallPrompt?.record ?? null}
+        displayName={uninstallPrompt?.displayName ?? ""}
+        records={uninstallPrompt?.records ?? []}
+        completeRemoval={uninstallPrompt?.completeRemoval ?? false}
         loading={uninstallingSkillId !== null}
         onCancel={() => {
           if (uninstallingSkillId === null) setUninstallPrompt(null);
         }}
         onConfirm={() => void uninstallSkill()}
       />
+
+      <Modal
+        className="local-skill-adopt-modal"
+        title="要让本软件管理这个技能吗？"
+        visible={Boolean(adoptPrompt)}
+        width={440}
+        onCancel={closeLocalSkillAdoption}
+        maskClosable={!adoptingLocalSkill}
+        closeOnEsc={!adoptingLocalSkill}
+        footer={
+          <div className="local-skill-adopt-footer">
+            <Button
+              disabled={adoptingLocalSkill}
+              onClick={closeLocalSkillAdoption}
+            >
+              取消
+            </Button>
+            <Button
+              type="primary"
+              theme="solid"
+              loading={adoptingLocalSkill}
+              onClick={() => void adoptLocalSkill()}
+            >
+              设为可管理
+            </Button>
+          </div>
+        }
+      >
+        <div className="local-skill-adopt-content">
+          <p>
+            设置后，这个技能仍可正常使用。以后你可以在本软件中随时开启或关闭它。
+          </p>
+          <p>技能内容会完整保留，不会被删除。</p>
+          <span>
+            如果本软件中已有同名技能，本次设置会停止，原文件保持不变。
+          </span>
+          {adoptLocalSkillError && (
+            <div className="local-skill-adopt-error" role="alert">
+              {adoptLocalSkillError}
+            </div>
+          )}
+        </div>
+      </Modal>
 
       <Modal
         className="login-modal"
@@ -1273,7 +2145,7 @@ function App() {
       >
         <div className="login-content">
           <span className="login-mark">飞</span>
-          <div><strong>使用飞书继续</strong><p>安装、上传和发布版本时需要记录操作者身份。</p></div>
+          <div><strong>使用飞书继续</strong></div>
           {loginError && (
             <div className="login-error" role="alert">{loginError}</div>
           )}
@@ -1284,7 +2156,7 @@ function App() {
                 <strong>正在等待飞书授权</strong>
               </div>
               <div className="login-actions">
-                <Button theme="solid" type="primary" block onClick={() => void handleSignIn(true)}>
+                <Button theme="solid" type="primary" block disabled={!loginUrl} onClick={() => void reopenLogin()}>
                   重新打开
                 </Button>
                 <Button block disabled={!loginUrl} onClick={() => void copyLoginLink()}>
@@ -1301,7 +2173,7 @@ function App() {
               <Button theme="solid" type="primary" block onClick={() => void handleSignIn()}>
                 打开浏览器
               </Button>
-              <Button block onClick={() => void handleSignIn(false, false, true)}>
+              <Button block onClick={() => void handleSignIn(false, true)}>
                 复制登录链接
               </Button>
               <small>复制链接后，可以粘贴到你常用或已经登录飞书的浏览器中。</small>

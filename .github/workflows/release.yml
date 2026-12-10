@@ -73,16 +73,16 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Test frontend
+      - name: Install backend dependencies
+        run: pnpm --dir backend install --frozen-lockfile
+
+      - name: Test application
         run: pnpm test
 
       - name: Build frontend
         env:
           VITE_API_BASE_URL: ${{ env.API_BASE_URL }}
         run: pnpm build
-
-      - name: Install backend dependencies
-        run: pnpm --dir backend install --frozen-lockfile
 
       - name: Generate Prisma Client
         run: pnpm --dir backend prisma:generate
@@ -201,18 +201,37 @@ jobs:
           - name: macOS Apple Silicon
             platform: macos-14
             rust_target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --bundles dmg
+            args: --target aarch64-apple-darwin --bundles app,dmg
           - name: macOS Intel
             platform: macos-14
             rust_target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles dmg
+            args: --target x86_64-apple-darwin --bundles app,dmg
 
     env:
       VITE_API_BASE_URL: https://skills-api.kktree.cn
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Load release notes
+        id: release_notes
+        shell: bash
+        run: |
+          {
+            echo "body<<KOCOTREE_RELEASE_NOTES"
+            cat 发布说明.md
+            echo "KOCOTREE_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify updater signing secret
+        shell: bash
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "缺少 TAURI_SIGNING_PRIVATE_KEY Secret"
+            exit 1
+          fi
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -240,7 +259,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Test frontend
-        run: pnpm test
+        run: pnpm test:frontend
 
       - name: Test desktop core
         run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -252,12 +271,10 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Kocotree Skills ${{ github.ref_name }}
-          releaseBody: |
-            Kocotree Skills ${{ github.ref_name }} internal release.
-
-            The Windows installers are currently unsigned. macOS builds use ad-hoc signing.
+          releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: true
           prerelease: false
           generateReleaseNotes: true
-          uploadUpdaterJson: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}

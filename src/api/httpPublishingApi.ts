@@ -2,6 +2,9 @@ import type {
   CreateSkillDto,
   PublishSkillVersionDto,
   SkillDetailDto,
+  SkillMetadataTranslationDto,
+  TranslateSkillMetadataDto,
+  BusinessScenarioSuggestionDto,
   UpdateSkillMetadataDto,
 } from "./contracts";
 import { AuthenticatedHttpClient } from "./httpClient";
@@ -29,6 +32,21 @@ function appendOptional(
 export class HttpPublishingApi {
   constructor(private readonly http: AuthenticatedHttpClient) {}
 
+  translateSkillMetadata(
+    input: TranslateSkillMetadataDto,
+  ): Promise<SkillMetadataTranslationDto> {
+    return this.http.request<SkillMetadataTranslationDto>(
+      "/api/skill-metadata/translations",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+  suggestBusinessScenarios(content: string): Promise<BusinessScenarioSuggestionDto> {
+    return this.http.request<BusinessScenarioSuggestionDto>("/api/business-scenarios/suggestions", { method: "POST", body: JSON.stringify({ content }) });
+  }
+
   createSkill(input: CreateSkillDto): Promise<SkillDetailDto> {
     const formData = new FormData();
     formData.append("file", input.file, input.file.name);
@@ -40,6 +58,7 @@ export class HttpPublishingApi {
     appendOptional(formData, "changelog", input.changelog);
     appendValues(formData, "tagIds", input.tagIds);
     appendValues(formData, "newTagNames", input.newTagNames);
+    appendValues(formData, "businessScenarioIds", input.businessScenarioIds);
     appendOptional(
       formData,
       "forkedFromSkillId",
@@ -108,6 +127,7 @@ export class HttpPublishingApi {
         input.newTagNames && input.newTagNames.length > 0
           ? input.newTagNames
           : undefined,
+      businessScenarioIds: input.businessScenarioIds,
     };
     return this.http.request<SkillDetailDto>(
       `/api/skills/${encodeURIComponent(skillId)}`,

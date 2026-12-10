@@ -1,10 +1,15 @@
 import JSZip from "jszip";
 import { SkillApiError } from "./contracts";
-import { inspectSkillZip, type SkillArchiveSource } from "./zipInspector";
+import {
+  inspectSkillZip,
+  isIgnoredUploadPath,
+  parseSkillFrontmatter,
+  type SkillArchiveSource,
+} from "./zipInspector";
 
-const MAX_PACKAGE_SIZE = 50 * 1024 * 1024;
-const MAX_FOLDER_FILE_COUNT = 2_000;
-const MAX_FOLDER_SIZE = 200 * 1024 * 1024;
+const MAX_PACKAGE_SIZE = 200 * 1024 * 1024;
+const MAX_FOLDER_FILE_COUNT = 5_000;
+const MAX_FOLDER_SIZE = 500 * 1024 * 1024;
 
 /** 客户端本地展示的 ZIP 解析结果，不属于服务端 DTO。 */
 export interface SkillPackageInspection {
@@ -22,7 +27,13 @@ export interface SkillPackageInspection {
 /** ZIP 校验后的元数据、文件读取来源，以及清理系统元数据后的实际上传文件。 */
 export interface ParsedSkillPackage {
   inspection: SkillPackageInspection;
+  uploadFile: File;
   source: SkillArchiveSource;
+}
+
+/** 上传页只依赖解析摘要和 ZIP 文件；桌面端自动打包无需再次展开全部文件。 */
+export interface PreparedSkillUpload {
+  inspection: SkillPackageInspection;
   uploadFile: File;
 }
 
@@ -35,6 +46,67 @@ async function sha256(buffer: ArrayBuffer): Promise<string> {
   return `sha256:${value}`;
 }
 
+const LOCAL_CONTENT_HASH_COMMENT_PREFIX = "kocotree-content-hash:";
+
+/**
+ * 快速读取桌面端刚生成的 ZIP，仅展开 SKILL.md，不重复解压并哈希每个文件。
+ * 完整包校验仍由发布接口执行。
+ */
+export async function inspectPreparedLocalSkillPackage(
+  file: File,
+): Promise<PreparedSkillUpload> {
+  if (!file.name.toLocaleLowerCase().endsWith(".zip")) {
+    throw new SkillApiError("INVALID_SKILL_PACKAGE", "请选择 ZIP 格式的 Skill 包");
+  }
+  if (file.size > MAX_PACKAGE_SIZE) {
+    throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 不能超过 200 MB");
+  }
+
+  const buffer = await file.arrayBuffer();
+  let archive: JSZip;
+  try {
+    archive = await JSZip.loadAsync(buffer);
+  } catch {
+    throw new SkillApiError("INVALID_SKILL_PACKAGE", "无法读取本地 Skill ZIP");
+  }
+  const skillMdEntry = archive.file("SKILL.md");
+  if (!skillMdEntry) {
+    throw new SkillApiError("INVALID_SKILL_PACKAGE", "ZIP 中没有找到 SKILL.md");
+  }
+  const skillMdBytes = await skillMdEntry.async("uint8array");
+  if (skillMdBytes.byteLength > 1024 * 1024) {
+    throw new SkillApiError("INVALID_SKILL_PACKAGE", "SKILL.md 不能超过 1 MB");
+  }
+  let skillMd: string;
+  try {
+    skillMd = new TextDecoder("utf-8", { fatal: true }).decode(skillMdBytes);
+  } catch {
+    throw new SkillApiError("INVALID_SKILL_PACKAGE", "SKILL.md 必须是 UTF-8 文本");
+  }
+  const { skillName, skillDescription } = parseSkillFrontmatter(skillMd);
+  const archiveComment = (archive as JSZip & { comment?: string }).comment;
+  const contentHash = archiveComment?.startsWith(
+    LOCAL_CONTENT_HASH_COMMENT_PREFIX,
+  )
+    ? archiveComment.slice(LOCAL_CONTENT_HASH_COMMENT_PREFIX.length)
+    : "";
+
+  return {
+    inspection: {
+      originalFileName: file.name.replace(/\.zip$/i, ""),
+      skillName,
+      skillDescription,
+      skillMd,
+      packageSize: file.size,
+      fileCount: Object.values(archive.files).filter((entry) => !entry.dir).length,
+      packageSha256: await sha256(buffer),
+      contentHash,
+      warnings: [],
+    },
+    uploadFile: file,
+  };
+}
+
 /**
  * 功能说明：在当前进程中读取并校验 Skill ZIP，生成页面预览或发布入库所需的数据。
  * @param file - 用户选择或提交的原始 ZIP 文件。
@@ -45,7 +117,7 @@ export async function parseSkillPackage(file: File): Promise<ParsedSkillPackage>
     throw new SkillApiError("INVALID_SKILL_PACKAGE", "请选择 ZIP 格式的 Skill 包");
   }
   if (file.size > MAX_PACKAGE_SIZE) {
-    throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 不能超过 50 MB");
+    throw new SkillApiError("PACKAGE_TOO_LARGE", "ZIP 不能超过 200 MB");
   }
 
   const originalBuffer = await file.arrayBuffer();
@@ -74,7 +146,7 @@ export async function parseSkillPackage(file: File): Promise<ParsedSkillPackage>
   if (uploadFile.size > MAX_PACKAGE_SIZE) {
     throw new SkillApiError(
       "PACKAGE_TOO_LARGE",
-      "清理 macOS 系统文件后的 ZIP 不能超过 50 MB",
+      "清理 macOS 系统文件后的 ZIP 不能超过 200 MB",
     );
   }
 
@@ -89,7 +161,7 @@ export async function parseSkillPackage(file: File): Promise<ParsedSkillPackage>
       packageSha256: await sha256(uploadBuffer),
       contentHash: parsed.contentHash,
       warnings: originalParsed.ignoredSystemPaths.length > 0
-        ? [`已自动清理 ${originalParsed.ignoredSystemPaths.length} 条 macOS 系统元数据`]
+        ? [`已自动清理 ${originalParsed.ignoredSystemPaths.length} 条系统元数据或缓存文件`]
         : [],
     },
     source: {
@@ -115,13 +187,6 @@ export async function parseSkillFolder(
       "所选文件夹中没有可上传的文件",
     );
   }
-  if (files.length > MAX_FOLDER_FILE_COUNT) {
-    throw new SkillApiError(
-      "PACKAGE_TOO_LARGE",
-      `文件夹中的普通文件不能超过 ${MAX_FOLDER_FILE_COUNT} 个`,
-    );
-  }
-
   const entries = files.map((file) => {
     const relativePath = file.webkitRelativePath.replace(/\\/g, "/");
     const segments = relativePath.split("/");
@@ -149,20 +214,32 @@ export async function parseSkillFolder(
       "一次只能上传一个 Skill 文件夹",
     );
   }
+  const ignoredEntryCount = entries.filter((entry) =>
+    isIgnoredUploadPath(entry.relativePath)
+  ).length;
+  const uploadEntries = entries.filter((entry) =>
+    !isIgnoredUploadPath(entry.relativePath)
+  );
 
-  const totalSize = entries.reduce(
+  if (uploadEntries.length > MAX_FOLDER_FILE_COUNT) {
+    throw new SkillApiError(
+      "PACKAGE_TOO_LARGE",
+      `文件夹中的普通文件不能超过 ${MAX_FOLDER_FILE_COUNT} 个`,
+    );
+  }
+  const totalSize = uploadEntries.reduce(
     (sum, entry) => sum + entry.file.size,
     0,
   );
   if (totalSize > MAX_FOLDER_SIZE) {
     throw new SkillApiError(
       "PACKAGE_TOO_LARGE",
-      "文件夹中的文件总大小不能超过 200 MB",
+      "文件夹中的文件总大小不能超过 500 MB",
     );
   }
 
   const archive = new JSZip();
-  for (const { file, relativePath } of entries) {
+  for (const { file, relativePath } of uploadEntries) {
     archive.file(relativePath, await file.arrayBuffer(), {
       binary: true,
       createFolders: true,
@@ -188,6 +265,12 @@ export async function parseSkillFolder(
     inspection: {
       ...parsed.inspection,
       originalFileName: rootDirectory,
+      warnings: ignoredEntryCount > 0
+        ? [
+            ...parsed.inspection.warnings,
+            `已自动清理 ${ignoredEntryCount} 条系统元数据或缓存文件`,
+          ]
+        : parsed.inspection.warnings,
     },
   };
 }

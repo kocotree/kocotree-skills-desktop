@@ -1,7 +1,7 @@
 {
   "name": "kocotree-skills-desktop",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "build": "tsc && vite build",
     "api:generate": "openapi-typescript docs/openapi.yaml -o src/api/schema.d.ts",
     "test": "vitest run",
+    "test:frontend": "vitest run src",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -16,6 +17,8 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-deep-link": "^2",
     "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-process": "^2.3.1",
+    "@tauri-apps/plugin-updater": "^2.10.1",
     "jszip": "^3.10.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

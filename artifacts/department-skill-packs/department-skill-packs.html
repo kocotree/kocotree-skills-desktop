@@ -1,0 +1,1417 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>部门包（极简版） · Kocotree Skills 广场</title>
+<style>
+:root{
+  --green:#16883f;
+  --green-hover:#117435;
+  --green-dark:#125d2d;
+  --mint:#edf7ef;
+  --mint-border:#d0e7d6;
+  --ink:#1f2623;
+  --ink-2:#4a544f;
+  --muted:#7d8781;
+  --line:#e6ebe6;
+  --line-soft:#f0f3ef;
+  --bg:#f8faf8;
+  --sidebar:#f5f7f5;
+  --amber:#b86e18;
+  --amber-bg:#fff6e8;
+  --amber-border:#f2d8b1;
+  --red:#be483c;
+  --red-hover:#a63b30;
+  --red-bg:#fdf1ef;
+  --red-border:#efd1cc;
+  --body:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --title:"Avenir Next","PingFang SC","Hiragino Sans GB",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.55 var(--body);color:var(--ink);background:#fff;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed;opacity:.52}
+button,a,input,select,textarea{outline-offset:3px}
+:focus-visible{outline:2.5px solid #88c99d}
+button svg{pointer-events:none}
+h1,h2,h3,h4,p{margin:0}
+h1,h2,h3{font-family:var(--title)}
+h1{font-size:23px;letter-spacing:-.35px;font-weight:680}
+h2{font-size:19px;font-weight:650}
+h3{font-size:15px;font-weight:650}
+small{font-size:12px}
+.muted{color:var(--muted)}
+.row{display:flex;align-items:center;gap:10px}
+.between{justify-content:space-between}
+.icon{width:17px;height:17px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.hidden{display:none!important}
+
+/* Buttons & Pills */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:#fff;padding:8px 14px;border-radius:8px;font-size:13px;font-weight:550;white-space:nowrap;transition:background .14s,border-color .14s,color .14s}
+.btn:hover:not(:disabled){background:var(--bg);border-color:#c2cfc4}
+.btn.primary{background:var(--green);border-color:var(--green);color:#fff}
+.btn.primary:hover:not(:disabled){background:var(--green-hover);border-color:var(--green-hover)}
+.btn.soft{background:var(--mint);border-color:var(--mint-border);color:var(--green-dark)}
+.btn.danger{background:#fff;border-color:var(--red-border);color:var(--red)}
+.btn.danger:hover:not(:disabled){background:var(--red-bg);border-color:#dfa9a0}
+.btn.danger-solid{background:var(--red);border-color:var(--red);color:#fff}
+.btn.danger-solid:hover:not(:disabled){background:var(--red-hover)}
+.btn.small{padding:6px 12px;font-size:12px;border-radius:7px}
+.btn.xs{padding:4px 9px;font-size:11.5px;border-radius:6px}
+.btn.icon-only{width:32px;height:32px;padding:0;border-radius:7px}
+.text-btn{background:none;border:0;color:var(--green);padding:4px 2px;font-size:12px;font-weight:550;display:inline-flex;align-items:center;gap:4px}
+.text-btn:hover:not(:disabled){color:var(--green-dark);text-decoration:underline}
+
+.pill{display:inline-flex;align-items:center;gap:4px;border-radius:5px;background:#f0f3f0;color:#626d66;font-size:11px;padding:2px 8px;font-weight:550;white-space:nowrap}
+.pill.green{background:var(--mint);color:var(--green-dark)}
+.pill.amber{background:var(--amber-bg);color:var(--amber)}
+.pill.red{background:var(--red-bg);color:var(--red)}
+.pill.outline{background:#fff;border:1px solid var(--line);color:var(--ink-2)}
+
+/* Window Frame */
+.titlebar{height:31px;border-bottom:1px solid #eef1ee;display:flex;align-items:center;justify-content:center;position:fixed;inset:0 0 auto;background:#fafbfa;z-index:20;font-size:11px;color:#666f69;user-select:none}
+.traffic{position:absolute;left:14px;display:flex;gap:7px}
+.traffic i{width:10px;height:10px;border-radius:50%;background:#ff6058}
+.traffic i:nth-child(2){background:#febc2e}
+.traffic i:nth-child(3){background:#28c840}
+.demo-label{position:absolute;right:16px;font-size:10.5px;color:#838e87;display:flex;align-items:center;gap:6px}
+.demo-dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+
+/* Sidebar */
+.sidebar{position:fixed;left:0;top:31px;bottom:0;width:222px;background:var(--sidebar);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 12px 14px;z-index:15}
+.brand{font-family:var(--title);font-weight:700;display:flex;align-items:center;gap:10px;padding:0 10px 22px}
+.brandmark{width:28px;height:32px;flex-shrink:0}
+.brand span{font-size:13.5px;white-space:nowrap;letter-spacing:-.3px;color:var(--ink)}
+.nav-group-label{padding:14px 12px 6px;font-size:10px;letter-spacing:1.2px;color:#939d96;font-weight:600;margin-top:10px;padding-top:16px;border-top:1px solid var(--line)}
+.nav-item{border:0;background:none;text-align:left;width:100%;padding:9px 12px;display:flex;align-items:center;gap:10px;border-radius:8px;color:#5e6862;margin-bottom:3px;font-size:13px;transition:background .12s,color .12s}
+.nav-item:hover{background:#eaf0ea;color:var(--ink)}
+.nav-item.active{background:#e2eee5;color:var(--green-dark);font-weight:600}
+.nav-item.child{padding-left:20px;font-size:12.5px}
+.nav-item .count{margin-left:auto;font-size:10.5px;background:#e8ede8;color:#737e77;border-radius:10px;padding:1px 7px;font-weight:600}
+.nav-item.active .count{background:#d1e7d7;color:var(--green-dark)}
+.sidebar-bottom{margin-top:auto}
+.sync-pill-side{margin:8px 4px 10px;padding:9px 10px;border-radius:8px;background:#eef4ef;border:1px solid #dce9df;font-size:11px;color:#4f6856;line-height:1.45}
+.sync-pill-side strong{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--green-dark);margin-bottom:2px}
+.sync-pill-side code{font-family:var(--mono);font-size:10px;color:#5d7463}
+.profile{padding:12px 8px 2px;border-top:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:#ddebd9;color:#4a7347;font-size:12.5px;font-weight:650;flex-shrink:0}
+.profile strong{font-size:12px;display:block;line-height:1.3}
+.profile small{display:block;font-size:10.5px;color:var(--muted)}
+
+/* Main Area */
+main{margin-left:222px;padding:56px 36px 40px;max-width:1600px}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px}
+.page-head p{margin-top:3px;font-size:12.5px;color:var(--muted)}
+
+/* Compact Tip Bar */
+.tip-bar{margin:0 0 18px;padding:10px 14px;border-radius:9px;border:1px solid var(--mint-border);background:#f3faf4;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#3d5543}
+.tip-bar strong{color:var(--green-dark);font-weight:650}
+.tip-close{border:0;background:none;color:#7f9685;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;flex-shrink:0}
+.tip-close:hover{background:#e4efe6;color:var(--ink)}
+
+/* Filter & Search Bar */
+.filter-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.filter-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.filter-chip{border:1px solid transparent;background:transparent;padding:5px 11px;border-radius:7px;font-size:12.5px;color:#66716a;display:inline-flex;align-items:center;gap:5px;transition:background .12s,border-color .12s}
+.filter-chip:hover{background:#f3f6f3}
+.filter-chip.active{border-color:var(--mint-border);background:var(--mint);color:var(--green-dark);font-weight:600}
+.my-dept-tag{font-size:10px;padding:0 5px;border-radius:4px;background:#d8eddd;color:var(--green-dark);font-weight:600}
+
+.search{display:flex;align-items:center;gap:8px;border:1px solid var(--line);padding:7px 11px;border-radius:8px;color:#8e9891;background:#fff;width:260px;transition:border-color .15s,box-shadow .15s}
+.search input{width:100%;min-width:0;border:0;outline:0;font-size:12.5px;background:transparent;color:var(--ink)}
+.search:focus-within{border-color:#8ebe9b;box-shadow:0 0 0 3px #edf6ef}
+
+/* Ultra-clean Pack Cards */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.pack-card{border:1px solid var(--line);border-radius:12px;background:#fff;padding:18px 20px 16px;display:flex;flex-direction:column;cursor:pointer;transition:border-color .16s,box-shadow .16s}
+.pack-card:hover{border-color:#b2ceb8;box-shadow:0 6px 22px rgba(22,90,46,.07)}
+.pack-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pack-title{font:650 15.5px/1.35 var(--title);letter-spacing:-.2px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pack-card:hover .pack-title{color:var(--green-dark)}
+.pack-desc{font-size:12.5px;color:var(--muted);margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:38px}
+.pack-preview{margin:14px 0 16px;padding:9px 11px;border-radius:8px;background:#f7faf7;border:1px solid #edf2ed;font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pack-preview span{color:var(--muted)}
+.pack-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--line-soft);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pack-progress{font-size:12px;color:var(--muted);white-space:nowrap}
+.pack-progress strong{color:var(--green-dark);font-weight:600}
+.pack-actions{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.card-link{background:none;border:0;padding:4px 2px;font-size:12px;color:#6c7770;font-weight:500;transition:color .12s}
+.card-link:hover{color:var(--green-dark);text-decoration:underline}
+
+/* Skill Card */
+.skill-card{border:1px solid var(--line);border-radius:11px;padding:17px 18px;background:#fff;display:flex;flex-direction:column;transition:border-color .15s,box-shadow .15s}
+.skill-card:hover{border-color:#c3d6c7;box-shadow:0 4px 16px rgba(22,90,46,.05)}
+.skill-card p{color:var(--muted);font-size:12.5px;margin:8px 0 14px;min-height:38px}
+.skill-card .meta-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--line-soft);display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:#8c968f}
+
+/* Upload Skill Page */
+.upload-card{max-width:620px;border:1px solid var(--line);border-radius:13px;padding:24px 26px;background:#fff}
+.field{display:block;margin-bottom:15px;font-size:12.5px;color:#4f5c54;font-weight:550}
+.field input,.field select,.field textarea{margin-top:6px;width:100%;border:1px solid #dbe2dc;border-radius:8px;padding:8px 11px;background:#fff;color:var(--ink);font-size:13px;font-weight:400}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:#86bb95;box-shadow:0 0 0 3px #edf6ef;outline:none}
+.field textarea{height:82px;resize:vertical}
+.upload-box{border:1.5px dashed #b9ceb9;border-radius:10px;min-height:112px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:7px;background:#f7faf7;color:#546c59;margin-bottom:14px;padding:16px;text-align:center;font-size:12.5px;cursor:pointer}
+.upload-box:hover{border-color:var(--green);background:#f1f8f2}
+.upload-box input{max-width:100%;font-size:11.5px}
+.pack-join-box{margin:16px 0;padding:14px 16px;border-radius:10px;background:#f8fbf8;border:1px solid #e2ece3}
+.pack-join-title{font-size:12.5px;font-weight:600;color:var(--ink);margin-bottom:4px}
+.pack-join-sub{font-size:11.5px;color:var(--muted);margin-bottom:10px}
+.pack-join-chips{display:flex;flex-wrap:wrap;gap:8px}
+.join-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:7px;border:1px solid var(--line);background:#fff;font-size:12px;cursor:pointer;user-select:none}
+.join-chip input{accent-color:var(--green);margin:0}
+.join-chip.checked{border-color:var(--mint-border);background:var(--mint);color:var(--green-dark);font-weight:550}
+
+/* Drawer & Modals */
+.overlay{position:fixed;inset:31px 0 0;background:rgba(20,36,25,.3);backdrop-filter:blur(2px);z-index:40;display:flex;justify-content:flex-end;animation:fade .15s}
+.drawer{width:540px;max-width:100%;height:100%;background:#fff;display:flex;flex-direction:column;box-shadow:-12px 0 46px rgba(18,48,26,.14);animation:slide .18s}
+.drawer-head{padding:17px 24px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--ink-2)}
+.drawer-body{padding:22px 24px;overflow:auto;flex:1}
+.drawer-body h2{font-size:20px}
+.drawer-desc{color:var(--muted);font-size:13px;margin:7px 0 12px}
+.detail-meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:#859088;margin-bottom:16px}
+.install-summary{background:#f5f9f5;border:1px solid #e1ece2;border-radius:9px;padding:11px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;margin:12px 0}
+.conflict-callout{margin:12px 0;padding:12px 14px;border-radius:9px;background:var(--red-bg);border:1px solid var(--red-border);font-size:12px;color:#8f372d;line-height:1.6}
+.conflict-callout strong{display:flex;align-items:center;gap:6px;margin-bottom:4px;color:var(--red)}
+.conflict-callout .callout-actions{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
+.detail-list{list-style:none;padding:0;margin:0}
+.detail-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 0;border-bottom:1px solid var(--line-soft)}
+.detail-list h4{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.detail-list small{font-size:11.5px;color:var(--muted);display:block;margin-top:2px}
+.detail-list .item-right{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.drawer-footer{border-top:1px solid var(--line);padding:16px 24px;background:#fcfdfc}
+.detail-actions{display:flex;gap:9px;align-items:center}
+.detail-actions .btn.main-cta{flex:1;padding:10px 14px}
+.drawer-footer p{text-align:center;font-size:11px;color:var(--muted);margin-top:8px}
+.progress{height:4px;background:#e1ede3;border-radius:10px;margin-bottom:10px;overflow:hidden}
+.progress span{display:block;height:100%;background:var(--green);transition:width .25s}
+
+.modal-overlay{justify-content:center;align-items:center;padding:22px}
+.modal{width:620px;max-width:100%;max-height:90vh;background:#fff;border-radius:14px;box-shadow:0 20px 70px rgba(18,45,27,.22);display:flex;flex-direction:column;overflow:hidden;animation:fade .15s}
+.modal.wide{width:860px}
+.modal.narrow{width:460px}
+.modal-head{padding:18px 24px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}
+.modal-head p{font-size:12px;color:var(--muted);margin-top:3px}
+.modal-body{padding:20px 24px;overflow:auto}
+.modal-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px;border-top:1px solid var(--line);background:#fcfdfc;font-size:12px;color:var(--muted)}
+
+/* Pack Create/Edit Modal Body */
+.create-body{display:grid;grid-template-columns:310px 1fr;min-height:420px;overflow:auto}
+.form-side{padding:22px;background:#fafcfa;border-right:1px solid var(--line)}
+.picker-side{padding:22px;display:flex;flex-direction:column;min-width:0}
+.step-title{font-size:13px;font-weight:650;display:flex;align-items:center;gap:8px;margin-bottom:16px}
+.step-title span{width:21px;height:21px;border:1px solid var(--mint-border);background:var(--mint);color:var(--green-dark);border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700}
+.hint-box{border:1px solid #dfe8df;background:#f4f8f4;border-radius:8px;padding:11px 12px;font-size:11.5px;line-height:1.65;color:#5e7062;margin-top:14px}
+.hint-box strong{display:flex;align-items:center;gap:6px;color:var(--green-dark);font-weight:600;margin-bottom:2px}
+.picker-list{flex:1;max-height:275px;overflow:auto;margin-top:10px;border-top:1px solid var(--line-soft)}
+.picker-item{display:flex;align-items:center;gap:10px;padding:10px 6px;border-bottom:1px solid var(--line-soft);cursor:pointer;font-size:12.5px}
+.picker-item:hover{background:#f7faf7}
+.picker-item.just-added{background:#f1f9f3}
+.picker-item input{accent-color:var(--green);width:15px;height:15px;flex-shrink:0}
+.picker-item small{display:block;color:var(--muted);font-size:11px;margin-top:1px}
+.picker-item .pill{margin-left:auto}
+.picker-tabs{display:inline-flex;gap:4px;padding:3px;border-radius:8px;background:#f1f4f1;margin-bottom:10px}
+.picker-tab{border:0;background:transparent;padding:5px 11px;border-radius:6px;font-size:12px;color:#626e66;font-weight:500;display:inline-flex;align-items:center;gap:5px}
+.picker-tab.active{background:#fff;color:var(--green-dark);font-weight:600;box-shadow:0 1px 3px rgba(18,50,28,.08)}
+.picker-tab .mini-cnt{font-size:10.5px;padding:0 5px;border-radius:9px;background:#e6ece7;color:#5d6b61}
+.picker-tab.active .mini-cnt{background:var(--mint);color:var(--green-dark)}
+.return-banner{max-width:620px;margin:0 0 16px;padding:12px 16px;border-radius:10px;border:1px solid var(--mint-border);background:var(--mint);display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:12.5px;color:#2c4d35}
+.return-banner strong{color:var(--green-dark)}
+.prefill-box{padding:11px 14px;border-radius:9px;background:#f4f9f5;border:1px solid var(--mint-border);margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:#35563e}
+
+/* Uninstall Modal */
+.uninstall-summary{display:flex;align-items:center;justify-content:space-between;background:#faf5ef;border:1px solid #eee0ce;border-radius:9px;padding:11px 14px;font-size:12.5px;color:#7c6348;margin-bottom:14px}
+.uninstall-summary strong{color:var(--red);font-size:18px;margin:0 4px}
+.uninstall-list{border-top:1px solid var(--line);max-height:40vh;overflow:auto}
+.uninstall-item{display:flex;gap:11px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line-soft);cursor:pointer}
+.uninstall-item:hover{background:#fcfaf8}
+.uninstall-item input{width:16px;height:16px;accent-color:var(--red);flex-shrink:0}
+.uninstall-item .item-info{flex:1;min-width:0}
+.uninstall-item strong{font-size:13px;font-weight:600;display:block}
+.uninstall-item small{display:block;font-size:11px;color:var(--muted);margin-top:2px}
+.uninstall-warning{font-size:11.5px;color:var(--red);line-height:1.6;margin-top:10px;min-height:16px}
+.uninstall-result{text-align:center;padding:24px 20px}
+.result-check{margin:0 auto 14px;width:46px;height:46px;border-radius:50%;background:var(--mint);color:var(--green);display:grid;place-items:center}
+.retained{margin-top:14px;background:#f6f9f5;border:1px solid #e6eee4;padding:11px 14px;border-radius:8px;text-align:left;font-size:12px;line-height:1.75;color:#5c6f5e}
+.retained strong{display:block;color:var(--ink);margin-bottom:2px}
+
+.empty{text-align:center;padding:56px 20px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);grid-column:1/-1}
+.empty h3{margin:8px 0 4px;color:var(--ink-2)}
+.empty .btn{margin-top:12px}
+.footnote{margin:22px 0 4px;text-align:center;font-size:11.5px;color:#939d96;display:flex;align-items:center;justify-content:center;gap:6px}
+.error{font-size:11.5px;color:var(--red);margin-top:6px}
+
+/* Toast */
+.toast{position:fixed;bottom:24px;left:calc(50% + 90px);transform:translateX(-50%);background:#203627;color:#fff;padding:10px 18px;border-radius:9px;font-size:12.5px;z-index:90;box-shadow:0 8px 26px rgba(15,38,22,.24);display:flex;align-items:center;gap:8px;max-width:85vw;animation:fade .16s}
+.toast .icon{color:#9ad8a9}
+
+@keyframes slide{from{transform:translateX(24px);opacity:.4}to{transform:translateX(0);opacity:1}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+
+@media(max-width:1200px){
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  main{padding:52px 24px 36px}
+}
+@media(max-width:820px){
+  .sidebar{width:64px;padding:18px 8px 12px}
+  .brand{padding:0 6px 18px;justify-content:center}
+  .brand span,.nav-item .label,.nav-item .count,.nav-group-label,.sync-pill-side,.profile div:not(.avatar){display:none}
+  .nav-item{justify-content:center;padding:10px}
+  .nav-item.child{padding-left:10px}
+  main{margin-left:64px;padding:48px 16px 30px}
+  .grid{grid-template-columns:1fr}
+  .search{width:100%}
+  .create-body{grid-template-columns:1fr}
+  .form-side{border-right:0;border-bottom:1px solid var(--line)}
+  .toast{left:50%}
+}
+</style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true"><defs>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="m12 3 9 5v8l-9 5-9-5V8l9-5ZM3 8l9 5 9-5M12 13v8M7.5 5.6l9 5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 17v3h14v-3"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M5 16v4h14v-4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 2 2.8 6.8L22 12l-7.2 3.2L12 22l-2.8-6.8L2 12l7.2-3.2L12 2Z"/></symbol>
+  <symbol id="i-brush" viewBox="0 0 24 24"><path d="m14 4 6-2-2 6-9.5 9.5-4-4L14 4ZM7 14c-3.8-.5-3.2 4.5-4.5 6.5 4.2 0 8.5-.8 7.5-3.8"/></symbol>
+  <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="m4 9 15-5v16L4 15V9ZM4 9H2v6h2m4 1 2 5h4l-2-4"/></symbol>
+  <symbol id="i-bag" viewBox="0 0 24 24"><path d="M4 8h16l1 13H3L4 8ZM8 9V6a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3ZM12 10v4.5M12 17.5v.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM13.5 6.5l4 4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 5.3M4 4v7h7"/></symbol>
+</defs></svg>
+
+<div class="titlebar">
+  <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+  Kocotree Skills 广场
+  <div class="demo-label"><span class="demo-dot"></span>极简版原型 · 模拟数据</div>
+</div>
+
+<aside class="sidebar">
+  <div class="brand">
+    <svg class="brandmark" viewBox="0 0 36 38" aria-hidden="true"><path fill="#16883f" d="M3 19c-2-6 3-11 9-10C13 1 25 1 26 9c7-1 11 5 7 11H3Z"/><path fill="#273b2b" d="M15 19h6v8h-6zM2 27h5v9H2zM10 27h5v9h-5zM18 27h5v9h-5zM26 27h7v9h-7z"/><path fill="#f5f7f5" d="m13 29 5 3-5 3M29 27h4l-3 4 3 5h-4l-3-5Z"/></svg>
+    <span>Kocotree Skills 广场</span>
+  </div>
+
+  <nav aria-label="主导航">
+    <button class="nav-item" data-nav="browse" onclick="navigate('browse')">
+      <svg class="icon"><use href="#i-grid"/></svg>
+      <span class="label">Skill 浏览</span>
+    </button>
+    <button class="nav-item active" data-nav="packs" onclick="navigate('packs')">
+      <svg class="icon"><use href="#i-package"/></svg>
+      <span class="label">部门包</span>
+      <span class="count" id="nav-packs-count">6</span>
+    </button>
+    <button class="nav-item" data-nav="upload" onclick="navigate('upload')">
+      <svg class="icon"><use href="#i-upload"/></svg>
+      <span class="label">上传 Skill</span>
+    </button>
+    <button class="nav-item" data-nav="mine" onclick="navigate('mine')">
+      <svg class="icon"><use href="#i-list"/></svg>
+      <span class="label">我发布的 Skill</span>
+    </button>
+  </nav>
+
+  <div class="nav-group-label">本地 Skill 管理</div>
+  <nav aria-label="本地 Skill 管理">
+    <button class="nav-item" data-nav="local" onclick="navigate('local')">
+      <svg class="icon"><use href="#i-globe"/></svg>
+      <span class="label">全部 Skill</span>
+      <span class="count" id="local-count">0</span>
+    </button>
+    <button class="nav-item child" data-nav="claude" onclick="navigate('claude')">
+      <svg class="icon" style="color:#cc7a54"><use href="#i-spark"/></svg>
+      <span class="label">Claude Code</span>
+      <span class="count" id="claude-count">0</span>
+    </button>
+    <button class="nav-item child" data-nav="codex" onclick="navigate('codex')">
+      <svg class="icon"><use href="#i-code"/></svg>
+      <span class="label">Codex</span>
+      <span class="count" id="codex-count">0</span>
+    </button>
+  </nav>
+
+  <div class="sidebar-bottom">
+    <div class="sync-pill-side">
+      <strong><span class="demo-dot"></span>统一托管已就绪</strong>
+      <code>~/.kocotree-skills/skills</code><br>
+      自动同步至 Claude Code & Codex
+    </div>
+    <button class="nav-item" onclick="resetDemo()">
+      <svg class="icon"><use href="#i-reset"/></svg>
+      <span class="label">重置演示数据</span>
+    </button>
+    <div class="profile">
+      <div class="avatar">南</div>
+      <div>
+        <strong>孙英博 & 南瓜</strong>
+        <small>AI部</small>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<main id="main"></main>
+<div id="layers"></div>
+<div id="toast-container" role="status" aria-live="polite"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const icon=name=>`<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const MY_DEPT='AI部';
+const ME='南瓜';
+const DEPARTMENTS=['全部','AI部','市场部','生产部','采购部','开发部','视觉部','抖音部','天猫部','淘宝部','渠道部','门店部','人事部','行政部'];
+// 权限规则：仅本部门成员可编辑/删除本部门包，其他部门的包仅可查看和安装
+function canManagePack(p){return p.dept===MY_DEPT}
+
+const SEED_SKILLS=[
+  {id:1,name:'飞书会议纪要',slug:'feishu-meeting-notes',ver:'1.3.0',dept:'AI部',desc:'整理会议要点、结论与待办，让每次会议都有结果。',author:'南瓜'},
+  {id:2,name:'AI 使用周报',slug:'ai-weekly-report',ver:'1.2.0',dept:'AI部',desc:'汇总一周的 AI 实践，按团队模板整理个人周报。',author:'南瓜'},
+  {id:3,name:'飞书文档助手',slug:'feishu-doc-helper',ver:'2.0.1',dept:'AI部',desc:'查找、读取和整理飞书文档，减少重复操作。',author:'南瓜'},
+  {id:4,name:'网页接口监听',slug:'web-api-inspector',ver:'1.4.2',dept:'AI部',desc:'监听网页请求，提取业务页面中的结构化数据。',author:'小林'},
+  {id:5,name:'Codex 聊天迁移',slug:'codex-chat-migrate',ver:'1.0.4',dept:'AI部',desc:'迁移和备份本地 Codex 对话记录。',author:'小林'},
+  {id:6,name:'存储分析',slug:'disk-storage-audit',ver:'1.1.0',dept:'AI部',desc:'查找大文件与可清理内容，整理电脑存储空间。',author:'小林'},
+  {id:7,name:'Illustrator 标签制作',slug:'ai-label-maker',ver:'2.1.0',dept:'市场部',desc:'读取 Excel 数据，批量生成产品标签与排版。',author:'花菜'},
+  {id:8,name:'模特图自动排版',slug:'model-layout-auto',ver:'1.5.0',dept:'市场部',desc:'将产品模特图按参考样式自动排版。',author:'花菜'},
+  {id:9,name:'详情页加标',slug:'detail-page-badge',ver:'1.2.1',dept:'市场部',desc:'批量为详情页添加品牌标识，保持视觉统一。',author:'花菜'},
+  {id:10,name:'Lovart 批量场景替换',slug:'lovart-scene-batch',ver:'1.0.8',dept:'市场部',desc:'为产品图片批量替换场景与背景。',author:'花菜'},
+  {id:11,name:'直播切片剪辑',slug:'live-clip-editor',ver:'1.3.2',dept:'视觉部',desc:'从直播素材中选取片段，生成可发布的短视频。',author:'花菜'},
+  {id:12,name:'内容选题助手',slug:'content-topic-helper',ver:'1.1.5',dept:'抖音部',desc:'围绕商品卖点整理选题、文案与发布计划。',author:'小雨'},
+  {id:13,name:'聚水潭库存查询',slug:'jst-stock-query',ver:'1.6.0',dept:'采购部',desc:'按商品名称或编码查询库存，快速了解可售数量。',author:'小雨'},
+  {id:14,name:'样品申请审批',slug:'sample-approval',ver:'1.0.2',dept:'生产部',desc:'整理样品申请信息，协助提交审批。',author:'阿杰'},
+  {id:15,name:'生产加工合同 Excel 制作',slug:'contract-excel-gen',ver:'1.4.0',dept:'生产部',desc:'从订单信息生成加工合同，减少重复填表。',author:'阿杰'},
+  {id:16,name:'Git 提交助手',slug:'git-commit-helper',ver:'1.2.0',dept:'开发部',desc:'按团队规范整理提交说明，完成代码提交。',author:'阿杰'}
+];
+
+const SEED_PACKS=[
+  {id:1,name:'AI部 · 新人入门包',dept:'AI部',desc:'从飞书协作到 AI 实践，新同事入职一键配齐。',ids:[1,2,3,4,5,6],updatedAt:'今天',lastEditor:'南瓜'},
+  {id:2,name:'市场部 · 美工组设计包',dept:'市场部',desc:'标签制作、模特图排版与详情页加标，一套覆盖日常设计。',ids:[7,8,9,10,6],updatedAt:'12月02日',lastEditor:'花菜'},
+  {id:3,name:'生产部 · 帽子组业务包',dept:'生产部',desc:'样品申请审批与生产加工合同制作，配齐常用业务工具。',ids:[14,15,1],updatedAt:'11月29日',lastEditor:'阿杰'},
+  {id:4,name:'抖音部 · 短视频内容包',dept:'抖音部',desc:'从内容选题到直播切片剪辑，准备好内容工具箱。',ids:[12,11,10,3],updatedAt:'11月28日',lastEditor:'小雨'},
+  {id:5,name:'采购部 · 库存与协作包',dept:'采购部',desc:'查库存、理文档、做审批，日常采购协作更顺手。',ids:[13,14,1,3],updatedAt:'11月25日',lastEditor:'小雨'},
+  {id:6,name:'开发部 · 研发效率包',dept:'开发部',desc:'代码提交规范、接口排查与本机存储清理。',ids:[16,4,5,6],updatedAt:'11月24日',lastEditor:'阿杰'}
+];
+
+const SEED_LOCAL_UNSYNCED=[
+  {localId:'loc-1',name:'飞书日报自动汇总',slug:'feishu-daily-digest',desc:'自动读取当天群消息与文档改动，生成团队日报草稿。',sourcePath:'~/.codex/skills/feishu-daily-digest'},
+  {localId:'loc-2',name:'竞品详情页结构分析',slug:'competitor-pdp-audit',desc:'拆解竞品详情页首屏卖点、视觉结构与转化钩子。',sourcePath:'~/.claude/skills/competitor-pdp-audit'}
+];
+
+let skills,packs,localUnsynced,installed,origins,packUsage,unmanagedConflicts;
+let state,packModalDraft,pendingPackReturn,pendingUploadPrefill,uploadJoinPackIds,job,activePackId,uninstallDraft,toastTimer,lastFocus,lastBatchSkippedConflicts;
+
+function initData(){
+  skills=JSON.parse(JSON.stringify(SEED_SKILLS));
+  packs=JSON.parse(JSON.stringify(SEED_PACKS));
+  localUnsynced=JSON.parse(JSON.stringify(SEED_LOCAL_UNSYNCED));
+  // 1,2,16 原本手动装；7,8,9,10 通过美工包装过
+  installed=new Set([1,2,7,8,9,10,16]);
+  origins=new Map([[1,'manual'],[2,'manual'],[16,'manual'],[7,2],[8,2],[9,2],[10,2]]);
+  packUsage=new Map([[2,new Set([7,8,9,10])]]);
+  // 预埋 id=4 本地同名目录冲突：不在列表页吓人，点批量安装时自动跳过并在抽屉里提示
+  unmanagedConflicts=new Set([4]);
+
+  state={nav:'packs',department:'全部',query:'',tipDismissed:false};
+  packModalDraft=null;
+  pendingPackReturn=null;
+  pendingUploadPrefill=null;
+  uploadJoinPackIds=new Set();
+  job=null;
+  activePackId=null;
+  uninstallDraft=null;
+  lastBatchSkippedConflicts=new Set();
+}
+
+function getSkill(id){return skills.find(s=>s.id===id)}
+function missingIds(p){return p.ids.filter(id=>!installed.has(id))}
+function installedCount(p){return p.ids.length-missingIds(p).length}
+function sharedWith(packId,skillId){
+  return packs.filter(p=>p.id!==packId&&packUsage.get(p.id)?.has(skillId));
+}
+function toast(msg){
+  clearTimeout(toastTimer);
+  $('toast-container').innerHTML=`<div class="toast">${icon('check')}<span>${esc(msg)}</span></div>`;
+  toastTimer=setTimeout(()=>$('toast-container').innerHTML='',3200);
+}
+
+function updateSidebar(){
+  $('nav-packs-count').textContent=packs.length;
+  $('local-count').textContent=installed.size;
+  $('claude-count').textContent=installed.size;
+  $('codex-count').textContent=installed.size;
+  document.querySelectorAll('[data-nav]').forEach(el=>{
+    const active=el.dataset.nav===state.nav;
+    el.classList.toggle('active',active);
+    if(active)el.setAttribute('aria-current','page');
+    else el.removeAttribute('aria-current');
+  });
+}
+
+function navigate(nav,opts={}){
+  if(job){toast('正在执行批量任务，请稍候');return}
+  if(!opts.keepPackReturn){
+    pendingPackReturn=null;
+    pendingUploadPrefill=null;
+  }
+  state.nav=nav;
+  state.query='';
+  if(nav!=='packs'&&nav!=='browse')state.department='全部';
+  if(nav==='upload'&&!opts.keepPackReturn)uploadJoinPackIds=new Set();
+  render();
+  window.scrollTo(0,0);
+}
+
+function render(){
+  updateSidebar();
+  const main=$('main');
+  if(state.nav==='upload'){
+    main.innerHTML=renderUploadPage();
+    return;
+  }
+
+  const isPacks=state.nav==='packs';
+  const isMine=state.nav==='mine';
+  const isLocal=['local','claude','codex'].includes(state.nav);
+
+  const title=isPacks?'部门包':isMine?'我发布的 Skill':isLocal?(state.nav==='local'?'全部本地 Skill':state.nav==='claude'?'Claude Code · 已同步':'Codex · 已同步'):'Skill 浏览';
+  const subtitle=isPacks
+    ?'部门公共工具合集，选好直接一键安装；点卡片可查看清单、编辑或批量卸载。'
+    :isMine?'管理你上传到广场的 Skill。'
+    :isLocal?'来自 ~/.kocotree-skills/skills 统一托管目录的已安装 Skill。'
+    :'浏览广场全部 Skill，按需单独安装。';
+
+  const headBtn=isPacks
+    ?`<button class="btn primary" onclick="openPackModal(null)">${icon('plus')}创建部门包</button>`
+    :!isLocal
+      ?`<button class="btn primary" onclick="navigate('upload')">${icon('upload')}上传 Skill</button>`
+      :'';
+
+  const tipHtml=(isPacks&&!state.tipDismissed)?`
+    <div class="tip-bar">
+      <span><strong>全员可浏览安装所有部门包</strong> · 仅本部门（${MY_DEPT}）同事可创建、编辑或删除本部门的包，不能改动其他部门的包。</span>
+      <button class="tip-close" aria-label="关闭提示" onclick="state.tipDismissed=true;render()">${icon('close')}</button>
+    </div>`:'';
+
+  const filterBar=!isLocal?`
+    <div class="filter-bar">
+      <div class="filter-chips">
+        ${DEPARTMENTS.map(d=>`<button class="filter-chip ${state.department===d?'active':''}" onclick="state.department='${d}';renderList()">${d}${d===MY_DEPT?'<span class="my-dept-tag">我的</span>':''}</button>`).join('')}
+      </div>
+      <label class="search">
+        ${icon('search')}
+        <input id="global-search" value="${esc(state.query)}" placeholder="${isPacks?'搜索部门包或 Skill…':'搜索 Skill…'}" oninput="state.query=this.value;renderList()">
+      </label>
+    </div>`:`
+    <div class="filter-bar">
+      <span class="muted" style="font-size:12.5px">共 ${installed.size} 个本地 Skill（已自动同步至 Claude Code & Codex）</span>
+      <label class="search">
+        ${icon('search')}
+        <input id="global-search" value="${esc(state.query)}" placeholder="搜索本地 Skill…" oninput="state.query=this.value;renderList()">
+      </label>
+    </div>`;
+
+  main.innerHTML=`
+    <header class="page-head">
+      <div><h1>${title}</h1><p>${subtitle}</p></div>
+      ${headBtn}
+    </header>
+    ${tipHtml}
+    ${filterBar}
+    <section class="grid" id="content"></section>
+    <p class="footnote">${icon('info')}${isPacks?'部门包直接引用广场已有 Skill；增删包清单不会自动卸载同事本机已安装的 Skill。':'所有 Skill 均保留在广场独立展示，可随时加入任意部门包。'}</p>
+  `;
+  renderList();
+}
+
+function renderList(){
+  const isPacks=state.nav==='packs';
+  const isMine=state.nav==='mine';
+  const isLocal=['local','claude','codex'].includes(state.nav);
+  const q=state.query.trim().toLowerCase();
+
+  let list=isPacks?packs:skills;
+  if(isMine)list=list.filter(s=>s.author===ME);
+  if(isLocal)list=list.filter(s=>installed.has(s.id));
+  if(!isLocal&&state.department!=='全部')list=list.filter(x=>x.dept===state.department);
+  if(q){
+    list=list.filter(item=>{
+      if(isPacks){
+        const inner=item.ids.map(id=>getSkill(id)?.name||'').join(' ');
+        return [item.name,item.desc,item.dept,inner].join(' ').toLowerCase().includes(q);
+      }
+      return [item.name,item.desc,item.dept,item.author,item.slug].join(' ').toLowerCase().includes(q);
+    });
+  }
+  if(isPacks&&state.department==='全部'&&!q){
+    list=[...list].sort((a,b)=>(b.dept===MY_DEPT?1:0)-(a.dept===MY_DEPT?1:0));
+  }
+
+  $('content').innerHTML=list.length
+    ?list.map(isPacks?renderPackCard:renderSkillCard).join('')
+    :`<div class="empty">${icon('search')}<h3>没有找到匹配的${isPacks?'部门包':' Skill'}</h3><p>试试换个关键词或部门。</p><button class="btn small" onclick="state.department='全部';state.query='';render()">清除筛选</button></div>`;
+}
+
+function renderPackCard(p){
+  const missing=missingIds(p);
+  const count=p.ids.length-missing.length;
+  const names=p.ids.map(id=>getSkill(id)?.name).filter(Boolean);
+  const previewText=names.length>2
+    ?`${names.slice(0,2).join('、')} 等 ${p.ids.length} 个`
+    :`${names.join('、')}（共 ${p.ids.length} 个）`;
+
+  const progressHtml=count===p.ids.length
+    ?`<strong>已全部安装</strong> (${count}/${p.ids.length})`
+    :count>0
+      ?`已装 <strong>${count}/${p.ids.length}</strong>`
+      :`共 ${p.ids.length} 个 Skill`;
+
+  const btnHtml=missing.length
+    ?`<button class="btn small primary" onclick="event.stopPropagation();openDetail(${p.id},true)">${count?`安装剩余 ${missing.length} 个`:'一键安装'}</button>`
+    :`<button class="btn small soft" onclick="event.stopPropagation();openDetail(${p.id},false)">${icon('check')}已安装</button>`;
+
+  return `
+    <article class="pack-card" role="button" tabindex="0" onclick="openDetail(${p.id},false)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDetail(${p.id},false)}">
+      <div class="pack-top">
+        <h3 class="pack-title" title="${esc(p.name)}">${esc(p.name)}</h3>
+        <span class="pill ${p.dept===MY_DEPT?'green':''}">${esc(p.dept)}</span>
+      </div>
+      <p class="pack-desc">${esc(p.desc)}</p>
+      <div class="pack-preview" title="${esc(names.join('、'))}"><span>包含：</span>${esc(previewText)}</div>
+      <div class="pack-foot">
+        <span class="pack-progress">${progressHtml}</span>
+        <div class="pack-actions">
+          <button class="card-link" onclick="event.stopPropagation();openDetail(${p.id},false)">查看</button>
+          ${canManagePack(p)?`<button class="card-link" onclick="event.stopPropagation();openPackModal(${p.id})">编辑</button>`:''}
+          ${btnHtml}
+        </div>
+      </div>
+    </article>`;
+}
+
+function renderSkillCard(s){
+  const has=installed.has(s.id);
+  const inPacks=packs.filter(p=>p.ids.includes(s.id));
+  return `
+    <article class="skill-card">
+      <div class="row between">
+        <div style="min-width:0">
+          <h3 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name)}</h3>
+          <small class="muted" style="font-family:var(--mono);font-size:11px">${esc(s.slug)} · v${esc(s.ver)}</small>
+        </div>
+        <span class="pill">${esc(s.dept)}</span>
+      </div>
+      <p>${esc(s.desc)}</p>
+      <div class="meta-foot">
+        <span>${esc(s.author)} 发布${inPacks.length?` · 在 ${inPacks.length} 个部门包中`:''}</span>
+        ${has
+          ?`<button class="btn xs danger" onclick="uninstallSingle(${s.id})">移到回收站</button>`
+          :`<button class="btn xs primary" onclick="installSingle(${s.id})">安装</button>`}
+      </div>
+    </article>`;
+}
+
+function installSingle(id){
+  const s=getSkill(id);
+  unmanagedConflicts.delete(id);
+  installed.add(id);
+  origins.set(id,'manual');
+  render();
+  toast(`${s.name} 已安装并同步至本机 Agent（演示）`);
+}
+
+function uninstallSingle(id){
+  const s=getSkill(id);
+  installed.delete(id);
+  origins.delete(id);
+  for(const u of packUsage.values())u.delete(id);
+  render();
+  toast(`${s.name} 已移到系统回收站（演示）`);
+}
+
+/* ================= Upload Skill Page (Reusable + Auto-return to Pack Draft) ================= */
+function renderUploadPage(){
+  const returning=!!pendingPackReturn;
+  const packLabel=pendingPackReturn?.name?.trim()||(pendingPackReturn?.editingId!==null?'当前编辑的部门包':'新建部门包（草稿）');
+  const prefill=pendingUploadPrefill;
+  const preName=prefill?.name||'';
+  const preDesc=prefill?.desc||'';
+  const isFromLocal=!!prefill?.localId;
+
+  const returnBanner=returning?`
+    <div class="return-banner">
+      <div>
+        <strong>正在为「${esc(packLabel)}」补充新 Skill</strong><br>
+        <span>复用现有上传流程：发布到广场后将自动加入当前包，并返回继续编辑（原有草稿与已选 ${pendingPackReturn.selected.size} 项不会丢失）。</span>
+      </div>
+      <button class="btn small" onclick="cancelUploadBackToPack()">取消并返回</button>
+    </div>`:'';
+
+  const packageBlock=isFromLocal?`
+    <div class="prefill-box">
+      <div>
+        <strong>已自动打包本机 Skill：${esc(prefill.name)}</strong><br>
+        <span class="muted" style="font-family:var(--mono);font-size:11px">${esc(prefill.sourcePath)}</span>
+      </div>
+      <span class="pill green">已就绪</span>
+    </div>`:`
+    <label class="upload-box">
+      ${icon('upload')}
+      <strong>选择或拖拽 Skill 文件夹 / ZIP 压缩包</strong>
+      <small class="muted">模拟演示：只读取文件名，不会实际上传文件。</small>
+      <input type="file" id="up-file" accept=".zip" onchange="handleUploadFile(this)">
+    </label>
+    <button class="text-btn" style="margin-bottom:14px" onclick="fillUploadSample()">没有文件？点此载入「${esc(preName||'商品图片规范检查')}」示例包</button>`;
+
+  const bottomBlock=returning?`
+    <div class="pack-join-box">
+      <div class="pack-join-title">发布说明</div>
+      <div class="pack-join-sub" style="margin-bottom:0">
+        1. 该 Skill 会先正式发布到「Skill 浏览」广场，供全员单独安装。<br>
+        2. 发布成功后立即自动回到「${esc(packLabel)}」并为你勾选上。<br>
+        3. 即使你后面取消创建部门包，这个已发布的 Skill 仍会保留在广场。
+      </div>
+    </div>`:`
+    <div class="pack-join-box">
+      <div class="pack-join-title">同时加入本部门包（可选 · 仅展示 ${MY_DEPT}）</div>
+      <div class="pack-join-sub">勾选后，发布到广场的同时自动把该 Skill 加入本部门包。</div>
+      <div class="pack-join-chips" id="join-pack-chips">
+        ${packs.filter(canManagePack).map(p=>{
+          const checked=uploadJoinPackIds.has(p.id);
+          return `<label class="join-chip ${checked?'checked':''}"><input type="checkbox" ${checked?'checked':''} onchange="toggleJoinPack(${p.id},this)">${esc(p.name)}</label>`;
+        }).join('')||'<span class="muted" style="font-size:12px">本部门暂未创建部门包</span>'}
+      </div>
+    </div>`;
+
+  return `
+    <header class="page-head">
+      <div>
+        <h1>${returning?'上传新 Skill 并加入部门包':'上传 Skill'}</h1>
+        <p>${returning?'完整复用现有 Skill 上传与校验流程，发布后自动回填到部门包。':'上传到 Skill 广场，也可以顺手加入本部门已有的部门包。'}</p>
+      </div>
+    </header>
+    ${returnBanner}
+    <section class="upload-card">
+      ${packageBlock}
+      <label class="field">Skill 名称 <span style="color:var(--red)">*</span>
+        <input id="up-name" value="${esc(preName)}" data-sample="${isFromLocal?'local':''}" placeholder="请输入 Skill 名称" maxlength="40">
+      </label>
+      <label class="field">用途简介
+        <input id="up-desc" value="${esc(preDesc)}" placeholder="一句话说明这个 Skill 能做什么（选填）" maxlength="80">
+      </label>
+      <label class="field">发布部门（自动按当前账号）
+        <input value="${MY_DEPT}" disabled style="background:#f2f5f2;color:var(--ink-2)">
+      </label>
+      ${bottomBlock}
+      <p class="error" id="up-err"></p>
+      <div class="row" style="margin-top:16px">
+        <button class="btn primary" onclick="submitUploadSkill()">${returning?'发布并加入部门包':'发布 Skill'}</button>
+        <button class="btn" onclick="${returning?'cancelUploadBackToPack()':"navigate('packs')"}">${returning?'取消并返回建包':'取消'}</button>
+      </div>
+    </section>
+  `;
+}
+
+function startUploadFromPack(prefill=null){
+  if(!packModalDraft)return;
+  // 暂存建包/编辑草稿，不丢失任何表单输入与勾选状态
+  pendingPackReturn={
+    ...packModalDraft,
+    selected:new Set(packModalDraft.selected)
+  };
+  pendingUploadPrefill=prefill;
+  packModalDraft=null;
+  $('layers').innerHTML='';
+  document.body.style.overflow='';
+  navigate('upload',{keepPackReturn:true});
+}
+
+function cancelUploadBackToPack(){
+  const draft=pendingPackReturn;
+  pendingPackReturn=null;
+  pendingUploadPrefill=null;
+  state.nav='packs';
+  render();
+  if(draft){
+    openPackModal(null,draft);
+    toast('已返回部门包编辑，草稿已保留');
+  }
+}
+
+function toggleJoinPack(packId,cb){
+  if(cb.checked)uploadJoinPackIds.add(packId);else uploadJoinPackIds.delete(packId);
+  cb.parentElement.classList.toggle('checked',cb.checked);
+}
+function handleUploadFile(input){
+  const f=input.files[0];
+  if(f)$('up-name').value=f.name.replace(/\.zip$/i,'');
+  $('up-name').dataset.sample='';
+}
+function fillUploadSample(){
+  const cur=$('up-name').value.trim();
+  const sampleName=cur||'商品图片规范检查';
+  $('up-name').value=sampleName;
+  if(!$('up-desc').value.trim()){
+    $('up-desc').value=sampleName==='商品图片规范检查'?'检查商品图片尺寸、留白与品牌规范。':'由本部门整理并发布的新 Skill，可单独安装或加入部门包。';
+  }
+  $('up-name').dataset.sample='yes';
+  $('up-err').textContent='';
+  toast(`已载入「${sampleName}」示例包，可直接点发布`);
+}
+function submitUploadSkill(){
+  const nameEl=$('up-name');
+  const descEl=$('up-desc');
+  const fileEl=$('up-file');
+  const name=nameEl.value.trim();
+  const file=fileEl?fileEl.files[0]:null;
+  const sampleMode=nameEl.dataset.sample;
+  if(!name){$('up-err').textContent='请填写 Skill 名称。';return}
+  if(!file&&sampleMode!=='yes'&&sampleMode!=='local'){$('up-err').textContent='请选择 ZIP 文件，或点上方载入示例包。';return}
+  if(skills.some(s=>s.name===name)){$('up-err').textContent='广场已存在同名 Skill，直接回去勾选即可。';return}
+
+  const s={
+    id:Math.max(0,...skills.map(x=>x.id))+1,
+    name,
+    slug:pendingUploadPrefill?.slug||('custom-'+Date.now().toString().slice(-4)),
+    ver:'1.0.0',
+    dept:MY_DEPT,
+    desc:descEl.value.trim()||'新上传的广场 Skill，可单独安装或加入部门包。',
+    author:ME
+  };
+  skills.unshift(s);
+  if(pendingUploadPrefill?.localId){
+    localUnsynced=localUnsynced.filter(x=>x.localId!==pendingUploadPrefill.localId);
+    installed.add(s.id);
+    origins.set(s.id,'manual');
+  }
+
+  // 如果是从「创建/编辑部门包」跳转过来的：自动加入并恢复原建包弹窗
+  if(pendingPackReturn){
+    const draft=pendingPackReturn;
+    draft.selected.add(s.id);
+    draft.query='';
+    draft.pickerTab='plaza';
+    draft.justAddedId=s.id;
+    pendingPackReturn=null;
+    pendingUploadPrefill=null;
+    state.nav='packs';
+    render();
+    openPackModal(null,draft);
+    toast(`「${name}」已发布到广场，并自动勾选加入当前部门包`);
+    return;
+  }
+
+  const joinedNames=[];
+  for(const pid of uploadJoinPackIds){
+    const p=packs.find(x=>x.id===pid);
+    if(p&&!p.ids.includes(s.id)){
+      p.ids.push(s.id);
+      p.updatedAt='刚刚';
+      p.lastEditor=ME;
+      joinedNames.push(p.name);
+    }
+  }
+  uploadJoinPackIds=new Set();
+  state.nav=joinedNames.length?'packs':'mine';
+  render();
+  toast(joinedNames.length?`「${name}」已发布，并同步加入 ${joinedNames.join('、')}`:`「${name}」已发布到广场`);
+}
+
+/* ================= Layers ================= */
+function openLayer(html){
+  lastFocus=document.activeElement;
+  $('layers').innerHTML=html;
+  document.body.style.overflow='hidden';
+  requestAnimationFrame(()=>{$('layers').querySelector('button,input,select')?.focus()});
+}
+function closeLayer(){
+  if(job){toast(job.type==='uninstall'?'正在批量卸载，请稍候':'正在批量安装，请稍候');return}
+  activePackId=null;
+  uninstallDraft=null;
+  packModalDraft=null;
+  lastBatchSkippedConflicts=new Set();
+  $('layers').innerHTML='';
+  document.body.style.overflow='';
+  lastFocus?.focus();
+}
+function overlayClick(e){if(e.target===e.currentTarget)closeLayer()}
+
+/* ================= Detail Drawer ================= */
+function openDetail(id,autoStart=false){
+  activePackId=id;
+  lastBatchSkippedConflicts=new Set();
+  const p=packs.find(x=>x.id===id);
+  if(!p)return;
+  openLayer(`
+    <div class="overlay" onclick="overlayClick(event)">
+      <section class="drawer" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+        <div class="drawer-head">
+          <span class="row">${icon('package')}<span>部门包详情</span></span>
+          <div class="row" style="gap:7px">
+            ${canManagePack(p)?`<button class="btn xs" onclick="openPackModal(${p.id})">${icon('edit')}编辑包</button><button class="btn xs danger" onclick="openDeletePackModal(${p.id})">${icon('trash')}删除</button>`:''}
+            <button class="btn icon-only" aria-label="关闭" onclick="closeLayer()">${icon('close')}</button>
+          </div>
+        </div>
+        <div class="drawer-body">
+          <div class="row between" style="align-items:flex-start">
+            <h2 id="detail-title">${esc(p.name)}</h2>
+            <span class="pill green">${esc(p.dept)}</span>
+          </div>
+          <p class="drawer-desc">${esc(p.desc)}</p>
+          <div class="detail-meta">
+            <span>共 ${p.ids.length} 个 Skill</span>
+            <span>· 最近更新：${esc(p.updatedAt)}（${esc(p.lastEditor)} 调整）</span>
+          </div>
+          <div id="detail-status"></div>
+          <div id="detail-conflicts"></div>
+          <ul class="detail-list" id="detail-list"></ul>
+          <p style="font-size:11.5px;color:var(--muted);margin-top:18px;line-height:1.7">
+            包内每个 Skill 均保留在广场并保留原作者署名。<br>
+            如果后续有人从包里移除某项，不会自动卸载你本机已装的 Skill。
+          </p>
+        </div>
+        <div class="drawer-footer" id="detail-footer"></div>
+      </section>
+    </div>
+  `);
+  updateDetail();
+  if(autoStart&&missingIds(p).length){
+    setTimeout(()=>startBatchInstall(false),160);
+  }
+}
+
+function updateDetail(){
+  if(activePackId===null)return;
+  const p=packs.find(x=>x.id===activePackId);
+  if(!p)return;
+  const missing=missingIds(p);
+  const count=p.ids.length-missing.length;
+  const skippedNow=missing.filter(id=>lastBatchSkippedConflicts.has(id)&&unmanagedConflicts.has(id));
+
+  $('detail-status').innerHTML=`
+    <div class="install-summary">
+      <span>${count===p.ids.length?`全部 ${p.ids.length} 个 Skill 已安装并同步至本机 Agent`:`已安装 ${count} 个，将自动跳过并安装剩余 ${missing.length} 个`}</span>
+      <span class="pill ${count===p.ids.length?'green':'outline'}">${count}/${p.ids.length}</span>
+    </div>`;
+
+  // 只有在真正尝试安装遇到本地同名冲突后，才在抽屉里温和提示，平时不吓唬用户
+  if(!job&&skippedNow.length){
+    const names=skippedNow.map(id=>getSkill(id).name).join('、');
+    $('detail-conflicts').innerHTML=`
+      <div class="conflict-callout">
+        <strong>${icon('alert')}已跳过本地同名冲突：${esc(names)}</strong>
+        你本机已存在同名目录且不是通过平台安装的，为保护你的本地修改已自动跳过。如需替换，覆盖前会自动备份原目录。
+        <div class="callout-actions">
+          <button class="btn xs danger-solid" onclick="startBatchInstall(true)">备份并覆盖安装（${skippedNow.length}）</button>
+        </div>
+      </div>`;
+  }else{
+    $('detail-conflicts').innerHTML='';
+  }
+
+  $('detail-list').innerHTML=p.ids.map(id=>{
+    const s=getSkill(id);
+    if(!s)return '';
+    const has=installed.has(id);
+    const isSkippedConflict=!has&&lastBatchSkippedConflicts.has(id)&&unmanagedConflicts.has(id);
+    let right='';
+    if(has)right='<span class="pill green">✓ 已安装</span>';
+    else if(job?.current===id)right='<span class="pill amber">安装中…</span>';
+    else if(isSkippedConflict)right=`<span class="pill red">本地同名</span><button class="btn xs danger" onclick="resolveConflict(${id})">覆盖装</button>`;
+    else right='<span class="pill">待安装</span>';
+
+    return `
+      <li>
+        <div style="min-width:0">
+          <h4>${esc(s.name)} <small style="display:inline;font-family:var(--mono);font-size:11px;color:var(--muted)">v${esc(s.ver)}</small></h4>
+          <small>${esc(s.author)} 发布 · ${esc(s.dept)}</small>
+        </div>
+        <div class="item-right">${right}</div>
+      </li>`;
+  }).join('');
+
+  const nonConflictMissing=missing.filter(id=>!(lastBatchSkippedConflicts.has(id)&&unmanagedConflicts.has(id)));
+  const ctaText=job
+    ?`正在安装 ${job.done} / ${job.total}…`
+    :nonConflictMissing.length
+      ?(count?`安装剩余 ${nonConflictMissing.length} 个`:`一键安装 ${nonConflictMissing.length} 个 Skill`)
+      :skippedNow.length
+        ?'其余已装，仅剩同名冲突项'
+        :'已全部安装';
+
+  $('detail-footer').innerHTML=`
+    ${job?`<div class="progress"><span style="width:${Math.round(100*job.done/Math.max(1,job.total))}%"></span></div>`:''}
+    <div class="detail-actions">
+      <button class="btn main-cta ${nonConflictMissing.length?'primary':'soft'}" ${job||!nonConflictMissing.length?'disabled':''} onclick="startBatchInstall(false)">
+        ${icon(nonConflictMissing.length?'download':'check')}${ctaText}
+      </button>
+      ${count?`<button class="btn danger" ${job?'disabled':''} onclick="openUninstall(${p.id})">批量卸载</button>`:''}
+    </div>
+    <p>${job?'正在同步到 ~/.kocotree-skills/skills（演示）':'演示数据：不会修改你电脑上的真实文件'}</p>
+  `;
+}
+
+async function startBatchInstall(forceConflict){
+  if(job||activePackId===null)return;
+  const p=packs.find(x=>x.id===activePackId);
+  if(!p)return;
+  const missing=missingIds(p);
+  const queue=forceConflict
+    ?missing.filter(id=>unmanagedConflicts.has(id))
+    :missing.filter(id=>!unmanagedConflicts.has(id));
+  const conflictsHit=forceConflict?[]:missing.filter(id=>unmanagedConflicts.has(id));
+
+  if(!queue.length&&conflictsHit.length){
+    conflictsHit.forEach(id=>lastBatchSkippedConflicts.add(id));
+    updateDetail();
+    toast('发现本地同名冲突，已跳过等待确认');
+    return;
+  }
+  if(!queue.length)return;
+
+  job={type:'install',done:0,total:queue.length,current:null};
+  for(const id of queue){
+    job.current=id;
+    updateDetail();
+    await new Promise(r=>setTimeout(r,340));
+    unmanagedConflicts.delete(id);
+    lastBatchSkippedConflicts.delete(id);
+    installed.add(id);
+    origins.set(id,p.id);
+    job.done++;
+    render();
+  }
+  conflictsHit.forEach(id=>lastBatchSkippedConflicts.add(id));
+  const used=packUsage.get(p.id)||new Set();
+  for(const id of p.ids){if(installed.has(id))used.add(id)}
+  packUsage.set(p.id,used);
+  job=null;
+  updateDetail();
+  if(conflictsHit.length){
+    toast(`已装 ${queue.length} 个；${conflictsHit.length} 个本地同名冲突已跳过，可在抽屉内确认覆盖`);
+  }else if(forceConflict){
+    toast(`已自动备份原目录并覆盖安装 ${queue.length} 个 Skill`);
+  }else{
+    toast(`安装完成：${queue.length} 个 Skill 已同步至 Claude Code & Codex`);
+  }
+}
+
+function resolveConflict(skillId){
+  if(job)return;
+  unmanagedConflicts.delete(skillId);
+  lastBatchSkippedConflicts.delete(skillId);
+  installed.add(skillId);
+  if(activePackId!==null){
+    origins.set(skillId,activePackId);
+    const used=packUsage.get(activePackId)||new Set();
+    used.add(skillId);
+    packUsage.set(activePackId,used);
+  }
+  render();
+  updateDetail();
+  toast(`已备份原目录并覆盖安装 ${getSkill(skillId).name}`);
+}
+
+/* ================= Create / Edit Pack Modal ================= */
+function openPackModal(packId,restoredDraft=null){
+  if(job)return;
+  if(restoredDraft){
+    activePackId=null;
+    packModalDraft={
+      ...restoredDraft,
+      selected:new Set(restoredDraft.selected),
+      pickerTab:restoredDraft.pickerTab||'plaza'
+    };
+  }else{
+    const p=packId!==null?packs.find(x=>x.id===packId):null;
+    if(p&&!canManagePack(p)){toast('只能编辑自己部门的部门包');return}
+    activePackId=null;
+    packModalDraft=p
+      ?{editingId:p.id,name:p.name,dept:p.dept,desc:p.desc,selected:new Set(p.ids),query:'',pickerTab:'plaza',justAddedId:null}
+      :{editingId:null,name:'',dept:MY_DEPT,desc:'',selected:new Set(),query:'',pickerTab:'plaza',justAddedId:null};
+  }
+
+  const isEdit=packModalDraft.editingId!==null;
+  openLayer(`
+    <div class="overlay modal-overlay" onclick="overlayClick(event)">
+      <section class="modal wide" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+        <div class="modal-head">
+          <div>
+            <h2 id="pm-title">${isEdit?'编辑部门包':'创建部门包'}</h2>
+            <p>${isEdit?'增删包内 Skill 或更新说明；修改清单不会卸载同事本机已有文件。':'勾选广场已有 Skill，或直接上传新 Skill 加入当前部门包。'}</p>
+          </div>
+          <button class="btn icon-only" onclick="closeLayer()">${icon('close')}</button>
+        </div>
+        <div class="create-body">
+          <div class="form-side">
+            <div class="step-title"><span>1</span>基本信息</div>
+            <label class="field">部门包名称 <span style="color:var(--red)">*</span>
+              <input id="pm-name" maxlength="32" placeholder="如：AI部 · 新人入门包" value="${esc(packModalDraft.name)}" oninput="packModalDraft.name=this.value">
+            </label>
+            <label class="field">所属部门（自动按当前账号归属）
+              <input value="${esc(packModalDraft.dept)}" disabled style="background:#f2f5f2;color:var(--ink-2)">
+            </label>
+            <label class="field">一句话说明
+              <textarea id="pm-desc" maxlength="100" placeholder="说明适合哪类同事、能做什么。" oninput="packModalDraft.desc=this.value">${esc(packModalDraft.desc)}</textarea>
+            </label>
+            <div class="hint-box">
+              <strong>${icon('info')}仅本部门可管理</strong>
+              仅 ${esc(packModalDraft.dept)} 的同事可以编辑或删除此包；如果缺某个 Skill，可点右侧「上传新 Skill」，发完自动回到这里勾选。
+            </div>
+          </div>
+          <div class="picker-side">
+            <div class="row between" style="margin-bottom:10px">
+              <div class="step-title" style="margin:0"><span>2</span>选择包内 Skill</div>
+              <div class="row" style="gap:12px">
+                <span id="pm-count" style="font-size:12px;color:var(--green-dark);font-weight:600"></span>
+                <button class="btn xs soft" onclick="startUploadFromPack(null)">${icon('plus')}上传新 Skill</button>
+              </div>
+            </div>
+            <div class="picker-tabs" role="tablist">
+              <button class="picker-tab ${packModalDraft.pickerTab==='plaza'?'active':''}" id="ptab-plaza" onclick="switchPickerTab('plaza')">广场已有 <span class="mini-cnt">${skills.length}</span></button>
+              <button class="picker-tab ${packModalDraft.pickerTab==='local'?'active':''}" id="ptab-local" onclick="switchPickerTab('local')">本机未上传 <span class="mini-cnt">${localUnsynced.length}</span></button>
+            </div>
+            <label class="search" style="width:100%">
+              ${icon('search')}
+              <input id="pm-search" placeholder="搜索 Skill 名称、部门或作者…" value="${esc(packModalDraft.query)}" oninput="packModalDraft.query=this.value;renderPackPicker()">
+            </label>
+            <div class="picker-list" id="pm-list"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <div class="row">
+            ${isEdit?`<button class="btn small danger" onclick="openDeletePackModal(${packModalDraft.editingId})">${icon('trash')}删除部门包</button>`:''}
+            <span id="pm-msg">${isEdit?'保存后立即对全员生效。':'发布后全员可见，按部门筛选。'}</span>
+          </div>
+          <div class="row">
+            <button class="btn" onclick="closeLayer()">取消</button>
+            <button class="btn primary" id="pm-save" onclick="savePackModal()"></button>
+          </div>
+        </div>
+      </section>
+    </div>
+  `);
+  renderPackPicker();
+}
+
+function switchPickerTab(tab){
+  if(!packModalDraft)return;
+  packModalDraft.pickerTab=tab;
+  $('ptab-plaza')?.classList.toggle('active',tab==='plaza');
+  $('ptab-local')?.classList.toggle('active',tab==='local');
+  renderPackPicker();
+}
+
+function startUploadFromSearch(){
+  const q=packModalDraft?.query?.trim()||'';
+  startUploadFromPack(q?{name:q}:null);
+}
+function startUploadLocalSkill(localId){
+  const item=localUnsynced.find(x=>x.localId===localId);
+  if(item)startUploadFromPack({...item});
+}
+
+function renderPackPicker(){
+  const d=packModalDraft;
+  if(!d)return;
+  const q=d.query.trim().toLowerCase();
+  const listEl=$('pm-list');
+
+  if(d.pickerTab==='local'){
+    const localList=localUnsynced.filter(x=>[x.name,x.desc,x.slug].join(' ').toLowerCase().includes(q));
+    listEl.innerHTML=localList.length
+      ?localList.map(x=>`
+        <div class="picker-item" style="cursor:default">
+          <div style="flex:1;min-width:0">
+            <strong>${esc(x.name)}</strong>
+            <small>${esc(x.desc)}</small>
+            <small style="font-family:var(--mono);font-size:10px">${esc(x.sourcePath)}</small>
+          </div>
+          <button class="btn xs primary" onclick="startUploadLocalSkill('${esc(x.localId)}')">${icon('upload')}上传并加入</button>
+        </div>`).join('')
+      :`<div class="empty" style="padding:26px 14px"><p>本机暂无未上传的 Skill。</p><button class="btn small soft" style="margin-top:10px" onclick="startUploadFromPack(null)">${icon('upload')}手动选择文件上传</button></div>`;
+    updatePackPickSummary();
+    return;
+  }
+
+  let list=skills.filter(s=>[s.name,s.dept,s.author].join(' ').toLowerCase().includes(q));
+  if(d.justAddedId){
+    list=[...list].sort((a,b)=>(b.id===d.justAddedId?1:0)-(a.id===d.justAddedId?1:0));
+  }
+  listEl.innerHTML=list.length
+    ?list.map(s=>{
+      const isNew=s.id===d.justAddedId;
+      return `
+      <label class="picker-item ${isNew?'just-added':''}">
+        <input type="checkbox" ${d.selected.has(s.id)?'checked':''} onchange="togglePackPick(${s.id},this.checked)">
+        <span><strong>${esc(s.name)}</strong>${isNew?' <span class="pill green" style="margin-left:4px">刚上传 · 已自动勾选</span>':''}<small>${esc(s.author)} 发布 · v${esc(s.ver)}</small></span>
+        <span class="pill">${esc(s.dept)}</span>
+      </label>`;
+    }).join('')
+    :`<div class="empty" style="padding:26px 14px">
+        <p>广场里还没有找到「${esc(d.query.trim())}」</p>
+        <button class="btn small primary" style="margin-top:10px" onclick="startUploadFromSearch()">${icon('upload')}去上传「${esc(d.query.trim()||'新 Skill')}」并加入包</button>
+      </div>`;
+  updatePackPickSummary();
+}
+
+function togglePackPick(id,checked){
+  if(checked)packModalDraft.selected.add(id);else packModalDraft.selected.delete(id);
+  updatePackPickSummary();
+}
+function updatePackPickSummary(){
+  const n=packModalDraft.selected.size;
+  $('pm-count').textContent=`已选 ${n} 个`;
+  const label=packModalDraft.editingId!==null?'保存修改':'创建部门包';
+  $('pm-save').textContent=n?`${label}（${n} 个）`:label;
+}
+
+function savePackModal(){
+  const d=packModalDraft;
+  if(!d.name.trim()){$('pm-msg').innerHTML='<span class="error">请填写部门包名称。</span>';$('pm-name').focus();return}
+  if(!d.selected.size){$('pm-msg').innerHTML='<span class="error">请至少勾选一个 Skill。</span>';return}
+
+  if(d.editingId!==null){
+    const p=packs.find(x=>x.id===d.editingId);
+    if(p){
+      p.name=d.name.trim();
+      p.dept=d.dept;
+      p.desc=d.desc.trim()||'部门常用 Skill 合集。';
+      p.ids=[...d.selected];
+      p.updatedAt='刚刚';
+      p.lastEditor=ME;
+    }
+    closeLayer();
+    render();
+    toast('部门包已更新');
+    return;
+  }
+
+  const created={
+    id:Math.max(0,...packs.map(x=>x.id))+1,
+    name:d.name.trim(),
+    dept:d.dept,
+    desc:d.desc.trim()||'部门常用 Skill 合集。',
+    ids:[...d.selected],
+    updatedAt:'刚刚',
+    lastEditor:ME
+  };
+  packs.unshift(created);
+  closeLayer();
+  state.nav='packs';
+  state.department='全部';
+  state.query='';
+  render();
+  toast('部门包已创建');
+}
+
+/* ================= Delete Pack Modal (Admin Only) ================= */
+function openDeletePackModal(packId){
+  const p=packs.find(x=>x.id===packId);
+  if(!p)return;
+  if(!canManagePack(p)){toast('只能删除自己部门的部门包');return}
+  openLayer(`
+    <div class="overlay modal-overlay" onclick="overlayClick(event)">
+      <section class="modal narrow" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <h2>删除部门包</h2>
+          <button class="btn icon-only" onclick="closeLayer()">${icon('close')}</button>
+        </div>
+        <div class="modal-body">
+          <p style="font-size:13.5px;margin-bottom:12px">确定要删除 <strong>${esc(p.name)}</strong> 吗？</p>
+          <div class="hint-box" style="margin-top:0">
+            <strong>${icon('info')}仅删除包清单</strong>
+            包内 ${p.ids.length} 个 Skill 仍保留在广场，也不会卸载任何同事本机已安装的 Skill。
+          </div>
+        </div>
+        <div class="modal-footer">
+          <span>仅 ${esc(p.dept)} 成员可删除</span>
+          <div class="row">
+            <button class="btn" onclick="closeLayer()">取消</button>
+            <button class="btn danger-solid" onclick="confirmDeletePack(${p.id})">确认删除</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  `);
+}
+
+function confirmDeletePack(packId){
+  packs=packs.filter(p=>p.id!==packId);
+  packUsage.delete(packId);
+  closeLayer();
+  render();
+  toast('已删除部门包，广场 Skill 与本机已装内容不受影响');
+}
+
+/* ================= Batch Uninstall Modal ================= */
+function openUninstall(packId){
+  if(job)return;
+  const p=packs.find(x=>x.id===packId);
+  if(!p)return;
+  const rows=p.ids.filter(id=>installed.has(id)).map(id=>{
+    const shared=sharedWith(p.id,id);
+    const fromThisPack=origins.get(id)===p.id;
+    return {id,shared,fromThisPack,defaultSelected:fromThisPack&&!shared.length};
+  });
+  if(!rows.length){toast('这个包暂无已安装的 Skill');return}
+  activePackId=null;
+  uninstallDraft={packId,rows,selected:new Set(rows.filter(r=>r.defaultSelected).map(r=>r.id)),removed:new Set()};
+
+  openLayer(`
+    <div class="overlay modal-overlay" onclick="overlayClick(event)">
+      <section class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div>
+            <h2>批量卸载 · 移到系统回收站</h2>
+            <p>${esc(p.name)} · 同步移出 Claude Code 与 Codex</p>
+          </div>
+          <button class="btn icon-only" id="close-uninstall" onclick="closeLayer()">${icon('close')}</button>
+        </div>
+        <div class="modal-body">
+          <div class="uninstall-summary" id="uninstall-summary"></div>
+          <p class="muted" style="font-size:12px;margin-bottom:10px">默认只勾选通过此包新装、且未与其他包共用的 Skill；原有和共用项默认保留。</p>
+          <div class="row between" style="margin-bottom:8px;font-size:11.5px;color:var(--muted)">
+            <span>已安装的 Skill · ${rows.length} 个</span>
+            <button class="text-btn" id="restore-uninstall" onclick="restoreUninstallDefault()">恢复默认勾选</button>
+          </div>
+          <div class="uninstall-list">
+            ${rows.map(r=>{
+              const s=getSkill(r.id);
+              const reason=r.shared.length
+                ?'与 '+r.shared.map(x=>x.name).join('、')+' 共用（默认保留）'
+                :r.fromThisPack?'通过此部门包安装':'装包前本机已有（默认保留）';
+              return `
+                <label class="uninstall-item">
+                  <input type="checkbox" data-remove-id="${r.id}" ${r.defaultSelected?'checked':''} onchange="toggleUninstall(${r.id},this.checked)">
+                  <span class="item-info"><strong>${esc(s.name)}</strong><small>${esc(reason)}</small></span>
+                  <span class="pill" id="rm-state-${r.id}"></span>
+                </label>`;
+            }).join('')}
+          </div>
+          <div class="uninstall-warning" id="uninstall-warning"></div>
+        </div>
+        <div class="modal-footer" style="flex-direction:column;align-items:stretch;gap:10px">
+          <div id="uninstall-progress"></div>
+          <div class="row between">
+            <span id="uninstall-count"></span>
+            <div class="row">
+              <button class="btn" id="cancel-uninstall" onclick="closeLayer()">取消</button>
+              <button class="btn danger-solid" id="confirm-uninstall" onclick="startUninstall()"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  `);
+  updateUninstallUI();
+}
+
+function toggleUninstall(id,checked){
+  if(job)return;
+  if(checked)uninstallDraft.selected.add(id);else uninstallDraft.selected.delete(id);
+  updateUninstallUI();
+}
+function restoreUninstallDefault(){
+  if(job)return;
+  uninstallDraft.selected=new Set(uninstallDraft.rows.filter(r=>r.defaultSelected).map(r=>r.id));
+  document.querySelectorAll('[data-remove-id]').forEach(el=>el.checked=uninstallDraft.selected.has(Number(el.dataset.removeId)));
+  updateUninstallUI();
+}
+function updateUninstallUI(){
+  const u=uninstallDraft,n=u.selected.size,keep=u.rows.length-n;
+  $('uninstall-summary').innerHTML=`<span>将移到回收站 <strong>${n}</strong> 个 · 保留 ${keep} 个</span><span class="pill outline">可在回收站恢复</span>`;
+  $('uninstall-count').textContent=job?`正在移到回收站 ${u.removed.size} / ${n}`:(n?`已选 ${n} 个`:'未勾选任何 Skill');
+  $('confirm-uninstall').textContent=job?`处理中 ${u.removed.size}/${n}`:`确认卸载 ${n} 个`;
+  $('confirm-uninstall').disabled=!n||!!job;
+
+  for(const r of u.rows){
+    const el=$('rm-state-'+r.id);
+    const sel=u.selected.has(r.id);
+    const done=u.removed.has(r.id);
+    el.className='pill '+(done?'green':sel?'red':'');
+    el.textContent=done?'已移入回收站':job?.current===r.id?'处理中…':sel?'将卸载':'保留';
+  }
+  const affected=[...new Set(u.rows.filter(r=>u.selected.has(r.id)).flatMap(r=>r.shared.map(x=>x.name)))];
+  $('uninstall-warning').textContent=affected.length?`提示：勾选了共用 Skill，卸载后「${affected.join('、')}」中对应项将变为未安装。`:'';
+  $('uninstall-progress').innerHTML=job?`<div class="progress" style="margin:0"><span style="width:${Math.round(100*u.removed.size/Math.max(1,n))}%"></span></div>`:'';
+  ['cancel-uninstall','restore-uninstall','close-uninstall'].forEach(id=>$(id).disabled=!!job);
+  document.querySelectorAll('[data-remove-id]').forEach(el=>el.disabled=!!job);
+}
+
+async function startUninstall(){
+  if(job||!uninstallDraft?.selected.size)return;
+  const u=uninstallDraft,ids=[...u.selected];
+  job={type:'uninstall',current:null};
+  for(const id of ids){
+    job.current=id;
+    updateUninstallUI();
+    await new Promise(r=>setTimeout(r,320));
+    installed.delete(id);
+    origins.delete(id);
+    for(const used of packUsage.values())used.delete(id);
+    u.removed.add(id);
+    render();
+  }
+  const kept=u.rows.filter(r=>!u.selected.has(r.id));
+  for(const r of kept){if(origins.get(r.id)===u.packId)origins.set(r.id,'manual')}
+  packUsage.delete(u.packId);
+  const packId=u.packId;
+  job=null;
+
+  openLayer(`
+    <div class="overlay modal-overlay" onclick="overlayClick(event)">
+      <section class="modal narrow" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <span class="muted">批量卸载完成</span>
+          <button class="btn icon-only" onclick="closeLayer()">${icon('close')}</button>
+        </div>
+        <div class="uninstall-result">
+          <div class="result-check">${icon('check')}</div>
+          <h3>已将 ${ids.length} 个 Skill 移到系统回收站</h3>
+          <p class="muted" style="font-size:12.5px;margin-top:8px">Claude Code 与 Codex 已同步更新；广场内容不受影响。</p>
+          ${kept.length?`<div class="retained"><strong>本次保留（${kept.length} 个）</strong>${kept.map(r=>esc(getSkill(r.id).name)).join('、')}</div>`:''}
+        </div>
+        <div class="modal-footer">
+          <button class="btn" onclick="openDetail(${packId},false)">查看包内容</button>
+          <button class="btn primary" onclick="closeLayer()">完成</button>
+        </div>
+      </section>
+    </div>
+  `);
+  toast(`已卸载 ${ids.length} 个 Skill，保留 ${kept.length} 个`);
+}
+
+function resetDemo(){
+  if(job){toast('请等待当前任务结束');return}
+  initData();
+  closeLayer();
+  render();
+  toast('已恢复初始演示状态');
+}
+
+document.addEventListener('keydown',e=>{
+  if(!$('layers').firstElementChild)return;
+  if(e.key==='Escape'){e.preventDefault();closeLayer()}
+});
+
+initData();
+render();
+</script>
+</body>
+</html>

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  canControlLocalSkill,
   countActiveLocalSkills,
   filterLocalSkillGroups,
   filterWorkspaceSkillGroups,
+  getLocalSkillActivationSourceRecord,
   getLocalSkillActivationState,
   getLocalSkillSourceRecord,
   getUninstallableSkillRecords,
@@ -21,13 +23,15 @@ function record(
     version: null,
     skillName: "research",
     displayName: "Research",
-    installPath: "/Users/test/.skills-manager/skills/research",
+    displayDescription: "",
+    skillDescription: "Research topics using trusted sources.",
+    installPath: "/Users/test/.kocotree-skills/skills/research",
     contentHash: "sha256:test",
     installedAt: null,
     status: "LOCAL_UNKNOWN",
     location: "MANAGER",
     entryKind: "DIRECTORY",
-    resolvedPath: "/Users/test/.skills-manager/skills/research",
+    resolvedPath: "/Users/test/.kocotree-skills/skills/research",
     ...overrides,
   };
 }
@@ -67,6 +71,39 @@ describe("私有 Skill 仓库", () => {
     expect(filterWorkspaceSkillGroups(groups)).toHaveLength(1);
   });
 
+  it("将旧 skills-manager 仓库作为只读外部来源", () => {
+    const externalSource = record({
+      id: "external-source",
+      skillId: "external-skill-id",
+      installPath: "/Users/test/.skills-manager/skills/research",
+      resolvedPath: "/Users/test/.skills-manager/skills/research",
+      location: "EXTERNAL",
+      status: "PLATFORM_INSTALLED",
+    });
+    const groups = groupLocalSkills([
+      externalSource,
+      record({
+        id: "external-codex-link",
+        installPath: "/Users/test/.codex/skills/research",
+        resolvedPath: externalSource.resolvedPath,
+        location: "CODEX",
+        entryKind: "SYMLINK",
+      }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].externalRecord).toBe(externalSource);
+    expect(getLocalSkillSourceRecord(groups[0])).toBeNull();
+    expect(getLocalSkillActivationSourceRecord(groups[0])).toBe(externalSource);
+    expect(canControlLocalSkill(groups[0], "claude")).toBe(true);
+    expect(canControlLocalSkill(groups[0], "codex")).toBe(true);
+    expect(getLocalSkillActivationState(groups[0], "codex")).toBe("enabled");
+    expect(getUninstallableSkillRecords([
+      externalSource,
+      groups[0].agentRecords.codex!,
+    ]).size).toBe(0);
+  });
+
   it("Agent 页面按展示名称和 Skill 名称搜索，不区分大小写并忽略首尾空格", () => {
     const groups = groupLocalSkills([
       record({ id: "research-source" }),
@@ -80,15 +117,15 @@ describe("私有 Skill 仓库", () => {
         id: "writer-source",
         skillName: "article-writer",
         displayName: "Article Writer",
-        installPath: "/Users/test/.skills-manager/skills/article-writer",
-        resolvedPath: "/Users/test/.skills-manager/skills/article-writer",
+        installPath: "/Users/test/.kocotree-skills/skills/article-writer",
+        resolvedPath: "/Users/test/.kocotree-skills/skills/article-writer",
       }),
       record({
         id: "writer-claude-link",
         skillName: "article-writer",
         displayName: "Article Writer",
         installPath: "/Users/test/.claude/skills/article-writer",
-        resolvedPath: "/Users/test/.skills-manager/skills/article-writer",
+        resolvedPath: "/Users/test/.kocotree-skills/skills/article-writer",
         location: "CLAUDE",
         entryKind: "SYMLINK",
       }),
@@ -105,7 +142,7 @@ describe("私有 Skill 仓库", () => {
   });
 
   it("将 Windows Junction 识别为受管 Agent 连接", () => {
-    const sourcePath = "C:\\Users\\test\\.skills-manager\\skills\\research";
+    const sourcePath = "C:\\Users\\test\\.kocotree-skills\\skills\\research";
     const groups = groupLocalSkills([
       record({
         id: "manager-source-windows",
@@ -127,7 +164,7 @@ describe("私有 Skill 仓库", () => {
   });
 
   it("将 Windows 复制降级目录识别为受管 Agent 连接", () => {
-    const sourcePath = "C:\\Users\\test\\.skills-manager\\skills\\research";
+    const sourcePath = "C:\\Users\\test\\.kocotree-skills\\skills\\research";
     const groups = groupLocalSkills([
       record({
         id: "manager-source-windows",
@@ -146,38 +183,6 @@ describe("私有 Skill 仓库", () => {
     expect(groups).toHaveLength(1);
     expect(getLocalSkillActivationState(groups[0], "codex")).toBe("enabled");
     expect(filterLocalSkillGroups(groups, "codex")).toHaveLength(1);
-  });
-
-  it("将指向旧版共享目录的连接标记为旧连接", () => {
-    const sharedPath = "/Users/test/.agents/skills/research";
-    const managerPath = "/Users/test/.skills-manager/skills/research";
-    const groups = groupLocalSkills([
-      record({
-        id: "shared-source",
-        installPath: sharedPath,
-        resolvedPath: sharedPath,
-        location: "AGENTS",
-      }),
-      record({
-        id: "manager-source",
-        installPath: managerPath,
-        resolvedPath: managerPath,
-        location: "MANAGER",
-      }),
-      record({
-        id: "legacy-codex-link",
-        installPath: "/Users/test/.codex/skills/research",
-        resolvedPath: sharedPath,
-        location: "CODEX",
-        entryKind: "SYMLINK",
-      }),
-    ]);
-
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.workspaceRecord?.id).toBe("shared-source");
-    expect(groups[0]?.managerRecord?.id).toBe("manager-source");
-    expect(groups[0]?.agentRecords.codex?.id).toBe("legacy-codex-link");
-    expect(getLocalSkillActivationState(groups[0]!, "codex")).toBe("legacy");
   });
 
   it("通过 Mock 服务为私有本体创建和移除 Codex 入口", async () => {

@@ -10,7 +10,7 @@
 4. 接入真实后端时建议采用什么接口契约和实施顺序。
 
 本文档只讨论在线平台接口。ZIP 下载后的校验、解压和写入
-`~/.skills-manager/skills/<skillName>` 属于 Tauri/Rust 本地安装能力，不迁移到后端。
+`~/.kocotree-skills/skills/<skillName>` 属于 Tauri/Rust 本地安装能力，不迁移到后端。
 
 > 2026-07-29：根据 ADR-0006，归档、恢复、版本撤回和所有权转移已从目标产品契约移除。本文档中的历史后端状态字段仅用于兼容旧数据，不再代表待建设功能。
 
@@ -175,7 +175,7 @@
 | 前端需要 | 后端现有 | 等级 | 判断和改动 |
 | --- | --- | --- | --- |
 | `signIn()` | `device/start`、`feishu/login`、`device/poll` | A | 设备授权流程可直接复用；desktop 需要实现浏览器打开、轮询和 Token 保存 |
-| `GET /api/users/me` | `GET /api/me` | B | 用户 ID、姓名和头像可复用；需改路径和响应外层，并补 `departmentPath`、`role`、`syncedAt` |
+| `GET /api/users/me` | `GET /api/me` | B | 用户 ID、姓名和头像可复用；desktop 后端已补 `departmentPath`、`role`、`syncedAt` |
 | `signOut()` | `POST /api/auth/logout` | C | 当前接口只读取 Web Cookie，不能注销 desktop Bearer Token；需要支持注销当前 Bearer Token |
 | Bearer 鉴权 | `requireAuth` | A | 可以复用 |
 | 安全保存 Token | 后端不负责 | C | desktop 应使用系统凭据存储或 Rust 安全存储，不建议普通 `localStorage` |
@@ -190,8 +190,8 @@
 | `GET /api/users/me` | `GET /api/me` | B | 修改路径、外层和 User DTO |
 | `GET /api/users/me/skills?relation=...` | 可用 `GET /api/skills?createdBy=...` 查询创建者 | C | `OWNED` 可部分复用；`COLLABORATED` 和权限过滤必须新增 |
 
-现有 `User` 数据表有 `status`、姓名、邮箱和飞书标识，但没有 desktop DTO 中的
-`role`、`departmentPath` 和 `syncedAt`。这些字段需要增加，或明确调整 desktop 契约。
+desktop 后端将主部门路径同步到 `users.department_path`，并通过 User DTO 返回
+`departmentPath`；`role` 当前固定为 `USER`，`syncedAt` 使用用户记录更新时间。
 
 ### 7.3 Tag
 
@@ -280,7 +280,7 @@
 | 单个 `file` ZIP | 支持 ZIP 或多文件 |
 | `displayName` | `name` |
 | `displayDescription` | `description` |
-| 首版固定为 `1.0.0` | 接受客户端传入 `version` |
+| 首版由服务端按北京时间生成日期版本 | 接受客户端传入 `version` |
 | `tagIds[]`、`newTagNames[]` | 逗号分隔 `tags` |
 | 可选派生来源 | 无 |
 | 展示名称重复确认 | 无 |
@@ -312,7 +312,7 @@ desktop 领域规则。服务端仍应重新解析 ZIP，并以服务端计算�
 发布新版本需要新增：
 
 - `baseVersionId` 乐观并发检查。
-- SemVer 必须高于当前版本。
+- 日期版本必须等于服务端根据北京时间和历史版本计算出的下一版本。
 - 同一 Skill 下版本号唯一。
 - ZIP 内 `SKILL.md` 名称必须与目标 Skill 一致。
 - `contentHash` 重复检查。

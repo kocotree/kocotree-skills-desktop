@@ -1,8 +1,12 @@
+import { MockDepartmentPacksApi } from "./mockDepartmentPacksApi";
+import { mockDepartmentPacks } from "./mockData";
 import JSZip from "jszip";
 import {
   SkillApiError,
+  type CatalogEventListener,
   type CreateSkillDto,
   type DeleteSkillResultDto,
+  type DeleteSkillVersionResultDto,
   type DownloadTicketDto,
   type FileEntryDto,
   type InstallationEventDto,
@@ -14,6 +18,7 @@ import {
   type ListVersionsQuery,
   type NotificationPageDto,
   type PublishSkillVersionDto,
+  type PublishedSkillDepartmentDto,
   type SkillApi,
   type SkillDetailDto,
   type SkillFileContentDto,
@@ -22,12 +27,14 @@ import {
   type SkillVersionDetailDto,
   type SkillVersionDto,
   type TagDto,
+  type BusinessScenarioDto,
   type UpdateSkillMetadataDto,
   type UserDto,
   type VersionPageDto,
 } from "./contracts";
 import {
   mockNotifications,
+  mockBusinessScenarios,
   mockInstallScenarios,
   mockSkillDetails,
   mockTags,
@@ -38,8 +45,10 @@ import {
 } from "./mockData";
 import { parseSkillPackage } from "./skillPackage";
 import { readArchiveText, type SkillArchiveSource } from "./zipInspector";
-
-const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+import {
+  DATE_SKILL_VERSION_PATTERN,
+  nextDateSkillVersion,
+} from "./skillVersion";
 
 export interface MockSkillApiOptions {
   delayMs?: number;
@@ -74,6 +83,11 @@ function compareSemVer(left: string, right: string): number {
   for (let index = 0; index < 3; index += 1) {
     if (leftParts[index] !== rightParts[index]) return leftParts[index] - rightParts[index];
   }
+  const leftDateVersion = left.match(DATE_SKILL_VERSION_PATTERN);
+  const rightDateVersion = right.match(DATE_SKILL_VERSION_PATTERN);
+  if (leftDateVersion && rightDateVersion) {
+    return Number(leftDateVersion[4]) - Number(rightDateVersion[4]);
+  }
   return left.localeCompare(right);
 }
 
@@ -90,6 +104,7 @@ function comparePopularSkills(left: SkillDetailDto, right: SkillDetailDto): numb
  * @returns 可注入 React 页面使用的 SkillApi 实例。
  */
 export class MockSkillApi implements SkillApi {
+  readonly departmentPacks = new MockDepartmentPacksApi(structuredClone(mockDepartmentPacks), () => this.currentUser, () => this.skills);
   private readonly delayMs: number;
   private readonly skills = clone(mockSkillDetails);
   private readonly versions = new Map(Object.entries(mockVersions).map(([id, items]) => [id, clone(items)]));
@@ -103,6 +118,27 @@ export class MockSkillApi implements SkillApi {
   constructor(options: MockSkillApiOptions = {}) {
     this.delayMs = options.delayMs ?? 220;
     this.currentUser = options.initialUser ?? null;
+  }
+
+  subscribeCatalogEvents(_listener: CatalogEventListener): () => void {
+    return () => {};
+  }
+
+  async listBusinessScenarios(): Promise<BusinessScenarioDto[]> {
+    await this.wait();
+    const activeSkills = this.skills.filter(
+      (skill) => skill.status === "ACTIVE" && skill.currentVersion.id,
+    );
+    return clone(
+      mockBusinessScenarios
+        .filter((scenario) => scenario.status === "ACTIVE")
+        .map((scenario) => ({
+          ...scenario,
+          skillCount: activeSkills.filter((skill) =>
+            skill.businessScenarios.some((item) => item.id === scenario.id),
+          ).length,
+        })),
+    );
   }
 
   /** 真实身份接入阶段用于同步 Mock 业务接口的当前用户。 */
@@ -164,8 +200,57 @@ export class MockSkillApi implements SkillApi {
 
   async listSkills(query: ListSkillsQuery = {}): Promise<SkillPageDto> {
     await this.wait();
+    if (query.businessScenarioId && query.businessScenario) {
+      throw new SkillApiError("INVALID_REQUEST", "业务场景筛选参数互斥");
+    }
+    if (query.businessScenarioIds !== undefined && query.businessScenarioId !== undefined) {
+      throw new SkillApiError("INVALID_REQUEST", "单场景和多场景参数不能同时使用");
+    }
+    if (query.businessScenarioIds !== undefined && (!Array.isArray(query.businessScenarioIds)
+      || query.businessScenarioIds.length > 100
+      || query.businessScenarioIds.some((id) => typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)))) {
+      throw new SkillApiError("INVALID_REQUEST", "业务场景 ID 列表无效");
+    }
+    if (
+      query.businessScenarioId !== undefined
+      && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(query.businessScenarioId)
+    ) {
+      throw new SkillApiError("INVALID_REQUEST", "业务场景 ID 无效");
+    }
+    if (
+      query.businessScenario !== undefined
+      && query.businessScenario !== "unclassified"
+    ) {
+      throw new SkillApiError("INVALID_REQUEST", "业务场景筛选参数无效");
+    }
     const keyword = query.query?.trim().toLocaleLowerCase() ?? "";
-    let items = this.skills.filter((skill) => skill.status === "ACTIVE" && (!query.tagId || skill.tags.some((tag) => tag.id === query.tagId)) && [skill.skillName, skill.displayName, skill.skillDescription, skill.displayDescription, ...skill.tags.map((tag) => tag.name)].join(" ").toLocaleLowerCase().includes(keyword));
+    const scenarioIds = query.businessScenarioIds ?? (query.businessScenarioId ? [query.businessScenarioId] : []);
+    const tagIds = query.tagIds?.length
+      ? query.tagIds
+      : query.tagId
+        ? [query.tagId]
+        : [];
+    let items = this.skills.filter(
+      (skill) =>
+        skill.status === "ACTIVE"
+        && (tagIds.length === 0 || skill.tags.some((tag) => tagIds.includes(tag.id)))
+        && (
+          (scenarioIds.length === 0 && query.businessScenario !== "unclassified")
+          || skill.businessScenarios.some((scenario) => scenario.status === "ACTIVE" && scenarioIds.includes(scenario.id))
+          || (query.businessScenario === "unclassified" && skill.businessScenarios.length === 0)
+        )
+        && (
+          !query.departmentKey
+          || JSON.stringify(skill.owner.departmentPath) === query.departmentKey
+        )
+        && [
+          skill.skillName,
+          skill.displayName,
+          skill.skillDescription,
+          skill.displayDescription,
+          ...skill.tags.map((tag) => tag.name),
+        ].join(" ").toLocaleLowerCase().includes(keyword),
+    );
     items = [...items].sort((left, right) => {
       if (query.sort === "INSTALLS_DESC") return comparePopularSkills(left, right);
       if (query.sort === "CREATED_DESC") return Date.parse(right.createdAt) - Date.parse(left.createdAt);
@@ -174,6 +259,50 @@ export class MockSkillApi implements SkillApi {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     return { items: clone(items.slice((page - 1) * pageSize, page * pageSize)), total: items.length, page, pageSize };
+  }
+
+  async translateSkillMetadata(input: {
+    skillName: string;
+    skillDescription: string;
+  }): Promise<{ displayName: string; displayDescription: string }> {
+    await this.wait();
+    return {
+      displayName: input.skillName,
+      displayDescription: input.skillDescription,
+    };
+  }
+  async suggestBusinessScenarios(_content: string) { await this.wait(); return { scenarioIds: [] }; }
+
+  async listPublishedSkillDepartments(): Promise<
+    PublishedSkillDepartmentDto[]
+  > {
+    await this.wait();
+    const paths = new Map<string, string[]>();
+    for (const skill of this.skills) {
+      if (
+        skill.status !== "ACTIVE"
+        || skill.owner.departmentPath.length === 0
+      ) {
+        continue;
+      }
+      const path = skill.owner.departmentPath
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (path.length > 0) paths.set(JSON.stringify(path), path);
+    }
+    return clone(
+      [...paths.values()]
+        .map((path) => ({
+          id: JSON.stringify(path),
+          name: path[path.length - 1]
+            ?.split(/\s*[-‐‑‒–—]\s*/u)
+            .filter(Boolean)
+            .pop()
+            || "",
+          path,
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name, "zh-CN")),
+    );
   }
 
   async listMySkills(query: ListMySkillsQuery): Promise<SkillPageDto> {
@@ -186,6 +315,24 @@ export class MockSkillApi implements SkillApi {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     return { items: clone(items.slice((page - 1) * pageSize, page * pageSize)), total: items.length, page, pageSize };
+  }
+
+  async resolvePublishTarget(skillName: string) {
+    await this.wait();
+    const user = this.requireUser();
+    const target = this.skills.find(
+      (skill) =>
+        skill.skillName.toLocaleLowerCase() ===
+        skillName.trim().toLocaleLowerCase(),
+    );
+    if (!target) return { state: "NOT_FOUND" as const, skill: null };
+    if (target.owner.id !== user.id) {
+      return { state: "TAKEN_BY_OTHER" as const, skill: null };
+    }
+    if (target.status !== "ACTIVE") {
+      return { state: "UNAVAILABLE" as const, skill: null };
+    }
+    return { state: "OWNED" as const, skill: clone(target) };
   }
 
   async getSkill(skillId: string): Promise<SkillDetailDto> {
@@ -253,7 +400,7 @@ export class MockSkillApi implements SkillApi {
     const skillId = crypto.randomUUID();
     const versionId = crypto.randomUUID();
     const version: SkillVersionDto = {
-      id: versionId, skillId, version: "1.0.0", status: "PUBLISHED", skillName: parsed.inspection.skillName,
+      id: versionId, skillId, version: nextDateSkillVersion(), status: "PUBLISHED", skillName: parsed.inspection.skillName,
       skillDescription: parsed.inspection.skillDescription, changelog: input.changelog?.trim() || "首次发布", baseVersionId: null,
       packageSize: parsed.inspection.packageSize, packageSha256: parsed.inspection.packageSha256, contentHash: parsed.inspection.contentHash,
       uploadedBy: user, publishedAt: now, withdrawnBy: null, withdrawnAt: null, withdrawalReason: null,
@@ -263,7 +410,7 @@ export class MockSkillApi implements SkillApi {
     const skill: SkillDetailDto = {
       id: skillId, skillName: version.skillName, displayName: input.displayName, skillDescription: version.skillDescription,
       displayDescription: input.displayDescription, status: "ACTIVE", owner: user, collaborators: [],
-      tags: resolvedTags, currentVersion: version, installCount: 0,
+      tags: resolvedTags, businessScenarios: [], currentVersion: version, installCount: 0,
       derivedFrom: derivedSkill && derivedVersion ? { skillId: derivedSkill.id, skillName: derivedSkill.skillName, versionId: derivedVersion.id, version: derivedVersion.version, status: derivedSkill.status, linkable: derivedSkill.status === "ACTIVE" } : null,
       derivedChain: derivedSkill && derivedVersion ? [...derivedSkill.derivedChain, { skillId: derivedSkill.id, skillName: derivedSkill.skillName, versionId: derivedVersion.id, version: derivedVersion.version, status: derivedSkill.status, linkable: derivedSkill.status === "ACTIVE" }] : [],
       updatedBy: user, archivedAt: null, archiveReason: null, nameConflictReason: null, createdAt: now, updatedAt: now,
@@ -306,6 +453,53 @@ export class MockSkillApi implements SkillApi {
     };
   }
 
+  async deleteSkillVersion(
+    skillId: string,
+    versionId: string,
+  ): Promise<DeleteSkillVersionResultDto> {
+    await this.wait();
+    const user = this.requireUser();
+    const skill = this.findSkill(skillId);
+    if (skill.owner.id !== user.id) {
+      throw new SkillApiError(
+        "OWNER_REQUIRED",
+        "只有 Skill Owner 可以删除版本",
+      );
+    }
+    const versions = this.versions.get(skillId) ?? [];
+    const versionIndex = versions.findIndex(
+      (version) => version.id === versionId,
+    );
+    if (versionIndex < 0) {
+      throw new SkillApiError(
+        "VERSION_NOT_FOUND",
+        "没有找到该 Skill 版本",
+      );
+    }
+    if (versions.length <= 1) {
+      throw new SkillApiError(
+        "LAST_VERSION_REQUIRED",
+        "至少需要保留一个版本，无法删除",
+      );
+    }
+
+    versions.splice(versionIndex, 1);
+    const latestVersion = versions[0];
+    if (skill.currentVersion.id === versionId) {
+      skill.currentVersion = clone(latestVersion);
+      skill.updatedBy = clone(latestVersion.uploadedBy);
+    }
+    skill.updatedAt = new Date().toISOString();
+    this.versionFiles.delete(versionId);
+    this.versionSkillMd.delete(versionId);
+
+    return {
+      versionId,
+      latestVersionId: skill.currentVersion.id,
+      ossCleaned: true,
+    };
+  }
+
   async updateSkillMetadata(skillId: string, input: UpdateSkillMetadataDto): Promise<SkillDetailDto> {
     await this.wait();
     const user = this.requireUser();
@@ -315,9 +509,27 @@ export class MockSkillApi implements SkillApi {
     const resolvedTags = input.tagIds !== undefined || input.newTagNames !== undefined
       ? this.resolveTags(input.tagIds, input.newTagNames)
       : undefined;
+    const resolvedBusinessScenarios = input.businessScenarioIds === undefined
+      ? undefined
+      : input.businessScenarioIds.map((id) => {
+        const scenario = mockBusinessScenarios.find((item) => item.id === id && item.status === "ACTIVE");
+        if (!scenario) throw new SkillApiError("INVALID_REQUEST", "选择的业务场景不存在或已归档");
+        return {
+          id: scenario.id,
+          slug: scenario.slug,
+          name: scenario.name,
+          description: scenario.description,
+          sortOrder: scenario.sortOrder,
+          status: scenario.status,
+        };
+      });
+    if (resolvedBusinessScenarios && resolvedBusinessScenarios.length > 3) {
+      throw new SkillApiError("INVALID_REQUEST", "每个 Skill 最多选择 3 个业务场景");
+    }
     if (input.displayName !== undefined) skill.displayName = input.displayName;
     if (input.displayDescription !== undefined) skill.displayDescription = input.displayDescription;
     if (resolvedTags) skill.tags = resolvedTags;
+    if (resolvedBusinessScenarios) skill.businessScenarios = resolvedBusinessScenarios;
     skill.updatedBy = user;
     skill.updatedAt = new Date().toISOString();
     return clone(skill);
@@ -331,9 +543,10 @@ export class MockSkillApi implements SkillApi {
     if (skill.status !== "ACTIVE") throw new SkillApiError("SKILL_UNAVAILABLE", "当前 Skill 状态不允许发布新版本");
     const parsed = await parseSkillPackage(input.file);
     if (parsed.inspection.skillName !== skill.skillName) throw new SkillApiError("SKILL_NAME_MISMATCH", "ZIP 中的 Skill 名称与目标 Skill 不一致，建议发布为新的 Skill", { expectedSkillName: skill.skillName, actualSkillName: parsed.inspection.skillName });
-    if (!SEMVER_PATTERN.test(input.version)) throw new SkillApiError("INVALID_SEMVER", "版本号必须使用 SemVer");
     const versions = this.versions.get(skillId) ?? [];
     if (input.baseVersionId !== skill.currentVersion.id) throw new SkillApiError("VERSION_CONFLICT", "发布期间已经出现新版本，请刷新后重试", { currentVersion: skill.currentVersion.version });
+    const expectedVersion = nextDateSkillVersion(skill.currentVersion.version);
+    if (input.version !== expectedVersion) throw new SkillApiError("VERSION_CONFLICT", "版本号已变化，请刷新后重试", { expectedVersion });
     if (versions.some((version) => version.version === input.version)) throw new SkillApiError("VERSION_ALREADY_EXISTS", "该版本号已经存在");
     if (compareSemVer(input.version, skill.currentVersion.version) <= 0) throw new SkillApiError("VERSION_NOT_GREATER", "新版本必须高于当前版本");
     if (versions.some((version) => version.contentHash === parsed.inspection.contentHash)) throw new SkillApiError("CONTENT_UNCHANGED", "ZIP 内容与历史版本一致，无需重复发布");

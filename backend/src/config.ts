@@ -29,7 +29,7 @@ export const config = {
     ),
     desktopTokenTtlSeconds: readNumber(
         "DESKTOP_TOKEN_TTL_SECONDS",
-        60 * 60 * 24 * 180,
+        60 * 60 * 24 * 30,
     ),
     storageDriver: process.env.STORAGE_DRIVER || "aliyun-oss",
     ossRegion: process.env.OSS_REGION || "oss-cn-hangzhou",
@@ -46,5 +46,14 @@ export const config = {
         "SKILL_PREVIEW_TEXT_MAX_KB",
         1024,
     ),
-    skillUploadMaxMb: readNumber("SKILL_UPLOAD_MAX_MB", 50),
+    skillUploadMaxMb: readNumber("SKILL_UPLOAD_MAX_MB", 200),
+    deepseekApiKey: process.env.DEEPSEEK_API_KEY || "",
+    deepseekApiBaseUrl:
+        process.env.DEEPSEEK_API_BASE_URL || "https://api.deepseek.com",
+    deepseekTranslationModel:
+        process.env.DEEPSEEK_TRANSLATION_MODEL || "deepseek-v4-flash",
+    deepseekTranslationTimeoutMs: readNumber(
+        "DEEPSEEK_TRANSLATION_TIMEOUT_MS",
+        8_000,
+    ),
 };

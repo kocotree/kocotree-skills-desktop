@@ -1,3 +1,4 @@
+import { departmentPackRoutes } from "./routes/department-pack.route";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
@@ -7,6 +8,8 @@ import { catalogRoutes } from "./routes/catalog.route";
 import { installationRoutes } from "./routes/installation.route";
 import { mySkillsRoutes } from "./routes/my-skills.route";
 import { publishingRoutes } from "./routes/publishing.route";
+import { skillTranslationRoutes } from "./routes/skill-translation.route";
+import { businessScenarioRoutes } from "./routes/business-scenario.route";
 
 export function buildApp() {
   const app = Fastify({
@@ -41,6 +44,13 @@ export function buildApp() {
   void app.register(publishingRoutes, {
     prefix: "/api",
   });
+  void app.register(skillTranslationRoutes, {
+    prefix: "/api",
+  });
+  void app.register(businessScenarioRoutes, {
+    prefix: "/api",
+  });
+  void app.register(departmentPackRoutes, { prefix: "/api" });
   app.get("/health", async () => ({
     ok: true,
   }));
