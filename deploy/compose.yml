@@ -1,0 +1,42 @@
+name: skills-api
+
+# The workflow replaces this tag with the immutable build digest before upload.
+x-image: &image ghcr.io/kocotree/kocotree-skills-desktop-backend:platform-build
+
+services:
+  backend:
+    image: *image
+    restart: unless-stopped
+    init: true
+    mem_limit: 1g
+    env_file: [.env]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Run compose with --env-file .env.platform}
+      PORT: "4000"
+      HOST: "0.0.0.0"
+    command: ["sh", "-ec", "node prisma/platform-check.mjs runtime && exec node --import tsx src/server.ts"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r => { if (!r.ok) process.exit(1) })"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks: [traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.skills-api.rule: "Host(`skills-api.kktree.cn`)"
+      traefik.http.routers.skills-api.entrypoints: websecure
+      traefik.http.routers.skills-api.tls.certresolver: letsencrypt
+      traefik.http.services.skills-api.loadbalancer.server.port: "4000"
+
+  migrate:
+    image: *image
+    profiles: [migrate]
+    mem_limit: 512m
+    environment:
+      DATABASE_URL: ${MIGRATION_DATABASE_URL:?Missing platform migration URL}
+    command: ["sh", "-ec", "node prisma/platform-check.mjs migrate && exec node_modules/.bin/prisma migrate deploy"]
+
+networks:
+  traefik:
+    external: true

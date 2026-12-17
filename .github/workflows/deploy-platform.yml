@@ -1,0 +1,108 @@
+name: Deploy skills-api to kocotree-01
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy after database restore and server .env setup (off = build and test only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: skills-api-kocotree-01
+  cancel-in-progress: false
+
+jobs:
+  platform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check deployment target
+        if: inputs.deploy
+        env:
+          PLATFORM_HOST: ${{ vars.SSH_HOST }}
+          FINGERPRINT: ${{ vars.SSH_HOST_FINGERPRINT }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$PLATFORM_HOST" = 14.103.52.197
+          test -n "$FINGERPRINT"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify backend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir backend install --frozen-lockfile
+          pnpm --dir backend prisma:generate
+          pnpm --dir backend build
+          pnpm test backend/test
+
+      - uses: docker/login-action@v3
+        if: inputs.deploy
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build backend without changing legacy release tags
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: ${{ inputs.deploy }}
+          tags: ghcr.io/kocotree/kocotree-skills-desktop-backend:platform-${{ github.sha }}
+
+      - name: Pin the server Compose file to the pushed image
+        if: inputs.deploy
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          sed "s/:platform-build$/@$DIGEST/" deploy/compose.yml > compose.next.yml
+          grep -Fq "@$DIGEST" compose.next.yml
+
+      - name: Upload only the candidate Compose file
+        if: inputs.deploy
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ vars.SSH_HOST }}
+          port: ${{ vars.SSH_PORT }}
+          username: ${{ vars.SSH_USERNAME }}
+          key: ${{ secrets.KOCOTREE_SSH_PRIVATE_KEY }}
+          fingerprint: ${{ vars.SSH_HOST_FINGERPRINT }}
+          source: compose.next.yml
+          target: /opt/apps/skills-api/
+
+      - name: Verify restore, migrate, then start the new backend
+        if: inputs.deploy
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ vars.SSH_HOST }}
+          port: ${{ vars.SSH_PORT }}
+          username: ${{ vars.SSH_USERNAME }}
+          key: ${{ secrets.KOCOTREE_SSH_PRIVATE_KEY }}
+          fingerprint: ${{ vars.SSH_HOST_FINGERPRINT }}
+          script: |
+            set -eu
+            cd /opt/apps/skills-api
+            test -s .env.platform
+            test -s .env
+            unset DATABASE_URL MIGRATION_DATABASE_URL
+            candidate() { docker compose --env-file .env.platform -f compose.next.yml "$@"; }
+            candidate config --quiet
+            candidate pull backend
+            candidate run --rm --no-deps migrate
+            candidate run --rm --no-deps backend node prisma/platform-check.mjs runtime
+            candidate up -d --wait --wait-timeout 100 backend
+            if test -f compose.yml; then cp compose.yml compose.previous.yml; fi
+            mv compose.next.yml compose.yml
