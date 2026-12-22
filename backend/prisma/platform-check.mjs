@@ -22,7 +22,14 @@ function validate() {
       throw new Error("Invalid configuration");
     }
   }
-  if (process.env.STORAGE_DRIVER !== "aliyun-oss" ||
+  if (process.env.STORAGE_DRIVER === "tos") {
+    const { S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY } = process.env;
+    if (S3_REGION !== "cn-shanghai" || S3_ENDPOINT !== "https://tos-s3-cn-shanghai.ivolces.com" ||
+        S3_BUCKET !== "kocotree-app-skills-api" || !S3_ACCESS_KEY_ID || !S3_SECRET_ACCESS_KEY) {
+      throw new Error("Invalid TOS configuration");
+    }
+  }
+  if (!["aliyun-oss", "tos"].includes(process.env.STORAGE_DRIVER) ||
       process.env.OSS_ENDPOINT.includes("-internal") ||
       process.env.FEISHU_REDIRECT_URI !== "https://skills-api.kktree.cn/api/auth/feishu/callback") {
     throw new Error("Invalid OSS or Feishu configuration");

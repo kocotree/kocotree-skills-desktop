@@ -1,3 +1,4 @@
+import { createTosStorage } from "./tos";
 import OSS from "ali-oss";
 import { config } from "../config";
 
@@ -23,11 +24,13 @@ function normalizeEndpoint(endpoint: string): string {
   return endpoint.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 }
 
+// During cutover, existing versions still carry the original OSS bucket.
+const tos = config.storageDriver === "tos" ? createTosStorage() : undefined;
+const writeBucket = tos ? process.env.S3_BUCKET! : config.ossBucket;
+
 function getClient(bucket: string): OssClient {
-  if (config.storageDriver !== "aliyun-oss") {
-    throw new Error(
-      `Unsupported storage driver: ${config.storageDriver}`,
-    );
+  if ((!tos && config.storageDriver !== "aliyun-oss") || bucket !== config.ossBucket) {
+    throw new Error("Unsupported storage driver or bucket");
   }
   if (!config.ossAccessKeyId || !config.ossAccessKeySecret) {
     throw new Error("OSS credentials are not configured");
@@ -50,14 +53,15 @@ function getClient(bucket: string): OssClient {
 }
 
 export const storageService = {
-  bucket: config.ossBucket,
+  bucket: writeBucket,
 
   async putObject(
     objectKey: string,
     content: Buffer,
     contentType = "application/zip",
-    bucket = config.ossBucket,
+    bucket = writeBucket,
   ): Promise<{ objectKey: string; etag: string | null }> {
+    if (tos && bucket === writeBucket) return tos.put(objectKey, content, contentType);
     const result = await getClient(bucket).put(objectKey, content, {
       mime: contentType,
     });
@@ -70,24 +74,27 @@ export const storageService = {
 
   async getObject(
     objectKey: string,
-    bucket = config.ossBucket,
+    bucket = writeBucket,
   ): Promise<Buffer> {
+    if (tos && bucket === writeBucket) return tos.get(objectKey);
     const result = await getClient(bucket).get(objectKey);
     return result.content;
   },
 
   async deleteObject(
     objectKey: string,
-    bucket = config.ossBucket,
+    bucket = writeBucket,
   ): Promise<void> {
+    if (tos && bucket === writeBucket) return tos.delete(objectKey);
     await getClient(bucket).delete(objectKey);
   },
 
-  createSignedDownloadUrl(
+  async createSignedDownloadUrl(
     objectKey: string,
     expiresSeconds: number,
-    bucket = config.ossBucket,
-  ): string {
+    bucket = writeBucket,
+  ): Promise<string> {
+    if (tos && bucket === writeBucket) return tos.sign(objectKey, expiresSeconds);
     return getClient(bucket).signatureUrl(objectKey, {
       expires: expiresSeconds,
       method: "GET",

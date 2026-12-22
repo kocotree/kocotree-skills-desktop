@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { config } from "../config";
 import {
   PublishingPersistenceError,
   publishingRepository,
@@ -482,7 +481,7 @@ export const publishingService = {
         version: {
           id: versionId,
           version,
-          ossBucket: config.ossBucket,
+          ossBucket: storageService.bucket,
           ossObjectKey: uploaded.objectKey,
           ossEtag: uploaded.etag,
           packageSize: prepared.packageBuffer.byteLength,
@@ -772,7 +771,7 @@ export const publishingService = {
         version: {
           id: versionId,
           version,
-          ossBucket: config.ossBucket,
+          ossBucket: storageService.bucket,
           ossObjectKey: uploaded.objectKey,
           ossEtag: uploaded.etag,
           packageSize: prepared.packageBuffer.byteLength,

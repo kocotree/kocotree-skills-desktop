@@ -44,7 +44,7 @@ export const installationService = {
     }
 
     const expiresSeconds = config.ossSignedUrlExpiresSeconds;
-    const url = storageService.createSignedDownloadUrl(
+    const url = await storageService.createSignedDownloadUrl(
       version.ossObjectKey,
       expiresSeconds,
       version.ossBucket,

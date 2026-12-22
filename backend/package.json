@@ -10,6 +10,8 @@
     "prisma:generate": "prisma generate"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@fastify/cors": "^11.0.1",
     "@fastify/multipart": "^10.1.0",
     "@prisma/client": "^6.19.3",
